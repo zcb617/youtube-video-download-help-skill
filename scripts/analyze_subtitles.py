@@ -46,44 +46,55 @@ def parse_vtt(vtt_path: str) -> List[Dict]:
     with open(vtt_path, 'r', encoding='utf-8') as f:
         content = f.read()
 
-    # 移除 WEBVTT 头部和样式信息
-    content = re.sub(r'^WEBVTT.*?\n\n', '', content, flags=re.DOTALL)
-    content = re.sub(r'STYLE.*?-->', '', content, flags=re.DOTALL)
+    # 先按字幕块处理，避免样式块跨过空行吞掉后续 cue。
+    content = content.replace('\r\n', '\n').replace('\r', '\n')
+    blocks = re.split(r'\n[ \t]*\n', content.strip())
 
-    # 分割字幕块
-    blocks = content.strip().split('\n\n')
-
-    for block in blocks:
+    skipped_blocks = 0
+    for block_index, block in enumerate(blocks):
+        if not block.strip():
+            continue
         lines = block.strip().split('\n')
+        first_line = lines[0].lstrip('\ufeff').strip()
+
+        if block_index == 0 and re.fullmatch(r'WEBVTT(?:[ \t].*)?', first_line):
+            continue
+        if first_line == 'NOTE' or first_line.startswith(('NOTE ', 'NOTE\t')):
+            continue
+        has_timestamp = any('-->' in line for line in lines)
+        if first_line in ('STYLE', 'REGION') and not has_timestamp:
+            continue
 
         if len(lines) < 2:
+            skipped_blocks += 1
             continue
 
         # 查找时间戳行
-        timestamp_line = None
-        text_lines = []
+        timestamp_index = next(
+            (index for index, line in enumerate(lines) if '-->' in line), None
+        )
 
-        for line in lines:
-            # 匹配时间戳格式: 00:00:00.000 --> 00:00:03.000
-            if '-->' in line:
-                timestamp_line = line
-            elif line and not line.isdigit():  # 跳过序号
-                text_lines.append(line)
-
-        if not timestamp_line or not text_lines:
+        if timestamp_index is None:
+            skipped_blocks += 1
+            continue
+        timestamp_line = lines[timestamp_index]
+        text_lines = lines[timestamp_index + 1:]
+        if not text_lines:
+            skipped_blocks += 1
             continue
 
         # 解析时间戳
         try:
-            # 移除可能的位置信息（如 align:start position:0%）
-            timestamp_line = re.sub(r'align:.*|position:.*', '', timestamp_line).strip()
-
             times = timestamp_line.split('-->')
+            if len(times) != 2:
+                raise ValueError(f"Invalid timestamp line: {timestamp_line}")
             start_str = times[0].strip()
-            end_str = times[1].strip()
+            end_str = times[1].strip().split()[0]
 
             start = time_to_seconds(start_str)
             end = time_to_seconds(end_str)
+            if start > end:
+                raise ValueError(f"Cue ends before it starts: {timestamp_line}")
 
             # 合并文本行
             text = ' '.join(text_lines)
@@ -100,12 +111,16 @@ def parse_vtt(vtt_path: str) -> List[Dict]:
                     'end': end,
                     'text': text
                 })
+            else:
+                skipped_blocks += 1
 
         except Exception as e:
-            # 跳过无法解析的字幕块
+            skipped_blocks += 1
             continue
 
     print(f"   找到 {len(subtitles)} 条字幕")
+    if skipped_blocks:
+        print(f"⚠️  警告: 跳过 {skipped_blocks} 个无法解析或格式异常的字幕块")
 
     if subtitles:
         total_duration = subtitles[-1]['end']

@@ -168,6 +168,8 @@ model: claude-sonnet-4-5-20250514
    python3 scripts/download_video.py <youtube_url>
    ```
 
+   只读查询可使用 `--info-only --ignore-config --no-po-token` 输出视频元数据 JSON；频道/播放列表可使用 `--limit 5` 枚举前 5 条。旧的 `<youtube_url> [output_dir]` 下载调用仍可照常使用，`--upgrade-ytdlp` 会显式升级 yt-dlp。
+
 3. 脚本会：
    - 下载视频（最高 1080p，mp4 格式）
    - 下载英文字幕（VTT 格式，自动字幕作为备选）

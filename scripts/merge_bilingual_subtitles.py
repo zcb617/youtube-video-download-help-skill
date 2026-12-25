@@ -40,7 +40,13 @@ def merge_bilingual_subtitles(english_file, chinese_file, output_file):
     chinese_subs = parse_srt_file(chinese_file)
 
     if len(english_subs) != len(chinese_subs):
-        print(f"⚠️  警告: 英文字幕 ({len(english_subs)} 条) 和中文字幕 ({len(chinese_subs)} 条) 数量不匹配")
+        unmatched = abs(len(english_subs) - len(chinese_subs))
+        longer_side = '原文侧' if len(english_subs) > len(chinese_subs) else '译文侧'
+        print(
+            f"⚠️  警告: 原文（英文）字幕 {len(english_subs)} 条，"
+            f"译文（中文）字幕 {len(chinese_subs)} 条；未匹配 {unmatched} 条"
+            f"（{longer_side}多出 {unmatched} 条，合并时截断 {unmatched} 条）。"
+        )
 
     # 合并字幕
     bilingual_subs = []

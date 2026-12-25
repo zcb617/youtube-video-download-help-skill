@@ -1,120 +1,189 @@
 #!/usr/bin/env python3
-"""
-下载 YouTube 视频和字幕
-使用 yt-dlp 命令行下载视频（最高 1080p）和中英文字幕
-支持 PO Token 绕过 YouTube 验证
-"""
+"""查询并下载 YouTube 视频和字幕。"""
 
-import sys
+import argparse
 import json
-import subprocess
 import os
+import re
+import subprocess
+import sys
+from datetime import date, datetime
 from pathlib import Path
+from urllib.parse import urlsplit
+
 from dotenv import load_dotenv
 
-# 加载环境变量 - 从 skill 目录的 .env 文件加载
+# 从 skill 目录的 .env 文件加载配置；已有进程环境变量优先。
 script_dir = Path(__file__).parent
 skill_dir = script_dir.parent
 env_path = skill_dir / '.env'
 load_dotenv(dotenv_path=env_path)
 
 from utils import (
-    validate_url,
-    sanitize_filename,
+    classify_youtube_url,
+    ensure_directory,
     format_file_size,
     get_video_duration_display,
-    ensure_directory
+    validate_url,
 )
 
 
+VIDEO_INFO_FIELDS = (
+    'id', 'title', 'duration', 'upload_date', 'timestamp', 'view_count',
+    'like_count', 'comment_count', 'channel', 'channel_id', 'channel_url',
+    'uploader', 'uploader_id', 'thumbnail', 'thumbnails', 'language',
+    'webpage_url', 'live_status',
+)
+YTDLP_DATE_PATTERN = re.compile(r'^(\d{4})\.(\d{2})\.(\d{2})$')
+URL_AUTHORITY_PATTERN = re.compile(r'(?i)(\b[a-z][a-z0-9+.-]*://)([^\s/?#]+)')
+
+
+def require_single_video_info(raw_info: dict) -> dict:
+    """拒绝 yt-dlp 将输入解析成播放列表或合集的结果。"""
+    if not isinstance(raw_info, dict):
+        raise ValueError('yt-dlp 返回的元数据不是视频对象')
+    if raw_info.get('_type') in ('playlist', 'multi_video'):
+        raise ValueError('该 URL 返回了播放列表/合集元数据，拒绝作为单视频处理')
+    return raw_info
+
+
+def sanitize_sensitive_text(text: str) -> str:
+    """隐藏 URL 中的用户名和密码。"""
+    def redact_authority(match):
+        authority = match.group(2)
+        if '@' not in authority:
+            return match.group(0)
+        host = authority.rsplit('@', 1)[-1]
+        return f'{match.group(1)}***@{host}'
+
+    return URL_AUTHORITY_PATTERN.sub(redact_authority, str(text))
+
+
+def validate_proxy(proxy: str) -> str:
+    """校验代理 URL，错误信息不回显可能含凭据的原值。"""
+    try:
+        parsed = urlsplit(proxy)
+        port = parsed.port
+    except ValueError as exc:
+        raise ValueError('YT_DLP_PROXY 必须包含合法主机和端口') from exc
+
+    valid_schemes = {'http', 'https', 'socks4', 'socks4a', 'socks5', 'socks5h'}
+    if parsed.netloc.count('@') > 1:
+        raise ValueError('YT_DLP_PROXY 用户名/密码中的 @ 必须编码为 %40')
+    if (parsed.scheme.lower() not in valid_schemes or not parsed.hostname
+            or any(char.isspace() for char in proxy)
+            or parsed.path not in ('', '/') or parsed.query or parsed.fragment
+            or parsed.netloc.rsplit('@', 1)[-1].endswith(':')
+            or (port is not None and not 1 <= port <= 65535)):
+        raise ValueError('YT_DLP_PROXY 必须是 scheme/host/port 合法的代理 URL')
+    return proxy
+
+
 def check_po_token_server(url: str = "http://127.0.0.1:4416") -> bool:
-    """检查 PO Token 服务是否运行"""
+    """检查 PO Token 服务是否运行。"""
     try:
         import urllib.request
         urllib.request.urlopen(f"{url}/ping", timeout=2)
         return True
-    except:
+    except Exception:
         return False
 
 
-def download_video(url: str, output_dir: str = None) -> dict:
-    """
-    下载 YouTube 视频和字幕
+def get_max_video_height() -> int:
+    """读取并校验最高下载分辨率。"""
+    value = os.getenv('MAX_VIDEO_HEIGHT', '1080').strip()
+    try:
+        height = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"MAX_VIDEO_HEIGHT 必须为正整数，当前值: {value!r}") from exc
+    if height <= 0:
+        raise ValueError(f"MAX_VIDEO_HEIGHT 必须为正整数，当前值: {value!r}")
+    return height
 
-    Args:
-        url: YouTube URL
-        output_dir: 输出目录，默认为当前目录
 
-    Returns:
-        dict: 下载结果信息
-    """
-    # 验证 URL
-    if not validate_url(url):
-        raise ValueError(f"Invalid YouTube URL: {url}")
+def _append_common_args(command: list, ignore_config: bool = False) -> list:
+    if ignore_config:
+        command.append('--ignore-config')
+    proxy = os.getenv('YT_DLP_PROXY', '').strip()
+    if proxy:
+        command.extend(['--proxy', validate_proxy(proxy)])
+    return command
 
-    # 设置输出目录
-    if output_dir is None:
-        output_dir = Path.cwd()
-    else:
-        output_dir = Path(output_dir)
 
-    output_dir = ensure_directory(output_dir)
-
-    print(f"🎬 开始下载视频...")
-    print(f"   URL: {url}")
-    print(f"   输出目录: {output_dir}")
-
-    # 获取环境变量配置
-    po_token_enabled = os.getenv('PO_TOKEN_ENABLED', 'true').lower() == 'true'
-    po_token_url = os.getenv('PO_TOKEN_PROVIDER_URL', 'http://127.0.0.1:4416')
-    cookies_path = os.getenv('YOUTUBE_COOKIES_PATH', '')
-
-    # 检查 PO Token 服务
-    use_po_token = False
-    if po_token_enabled:
-        if check_po_token_server(po_token_url):
-            print(f"   ✅ PO Token 服务已启用: {po_token_url}")
-            use_po_token = True
-        else:
-            print(f"   ⚠️  PO Token 服务未运行，尝试其他方式...")
-
-    # 获取视频信息
-    print("\n📊 获取视频信息...")
-    info_cmd = ['yt-dlp', '--dump-json', '--no-js-runtimes', '--js-runtimes', 'node', url]
-
-    # 添加 PO Token 参数
-    if use_po_token:
-        info_cmd.extend([
+def _append_po_token_args(command: list, enabled: bool) -> list:
+    if enabled:
+        command.extend([
             '--remote-components', 'ejs:github',
-            '--extractor-args', 'youtube:player_client=mweb'
+            '--extractor-args', 'youtube:player_client=mweb',
         ])
+    return command
 
-    # 添加 Cookies
-    if cookies_path and Path(cookies_path).exists():
-        info_cmd.extend(['--cookies', cookies_path])
-        print(f"   使用 Cookies: {cookies_path}")
 
-    result = subprocess.run(info_cmd, capture_output=True, text=True)
+def build_info_command(url: str, no_po_token: bool = False,
+                       ignore_config: bool = False,
+                       use_po_token: bool = None) -> list:
+    """构造单视频元数据查询命令。"""
+    command = _append_common_args(
+        ['yt-dlp', '--simulate', '--no-playlist', '--dump-single-json',
+         '--no-warnings', '--no-js-runtimes', '--js-runtimes', 'node'],
+        ignore_config=ignore_config,
+    )
+
+    if use_po_token is None:
+        po_token_enabled = os.getenv('PO_TOKEN_ENABLED', 'true').lower() == 'true'
+        po_token_url = os.getenv('PO_TOKEN_PROVIDER_URL', 'http://127.0.0.1:4416')
+        use_po_token = (
+            not no_po_token and po_token_enabled and check_po_token_server(po_token_url)
+        )
+    _append_po_token_args(command, use_po_token)
+
+    cookies_path = os.getenv('YOUTUBE_COOKIES_PATH', '').strip()
+    if cookies_path and Path(cookies_path).is_file():
+        command.extend(['--cookies', cookies_path])
+    command.append(url)
+    return command
+
+
+def fetch_video_info(url: str, no_po_token: bool = False,
+                     ignore_config: bool = False) -> dict:
+    """只查询视频元数据，不创建输出目录或下载视频文件。"""
+    if classify_youtube_url(url) != 'video':
+        raise ValueError(f"需要单视频 YouTube URL，收到: {sanitize_sensitive_text(url)}")
+
+    result = subprocess.run(
+        build_info_command(url, no_po_token=no_po_token,
+                           ignore_config=ignore_config),
+        capture_output=True,
+        text=True,
+    )
     if result.returncode != 0:
-        raise Exception(f"获取视频信息失败: {result.stderr}")
+        raise RuntimeError(f"获取视频信息失败: {sanitize_sensitive_text(result.stderr.strip())}")
 
-    info = json.loads(result.stdout)
-    title = info.get('title', 'Unknown')
-    duration = info.get('duration', 0)
-    video_id = info.get('id', 'unknown')
+    try:
+        raw_info = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"yt-dlp 返回了无效 JSON: {exc}") from exc
+    require_single_video_info(raw_info)
+    return {field: raw_info.get(field) for field in VIDEO_INFO_FIELDS}
 
-    print(f"   标题: {title}")
-    print(f"   时长: {get_video_duration_display(duration)}")
-    print(f"   视频ID: {video_id}")
 
-    # 下载视频和字幕
-    print(f"\n📥 开始下载...")
-    output_template = str(output_dir / f'{video_id}.%(ext)s')
+def build_download_command(url: str, output_template: str,
+                           use_po_token: bool = False,
+                           cookies_path: str = '',
+                           ignore_config: bool = False) -> list:
+    """构造下载命令，便于复用和单测验证配置注入。"""
+    max_height = get_max_video_height()
+    command = _append_common_args(
+        ['yt-dlp', '--no-playlist', '--no-js-runtimes', '--js-runtimes', 'node'],
+        ignore_config=ignore_config,
+    )
+    _append_po_token_args(command, use_po_token)
 
-    download_cmd = [
-        'yt-dlp',
-        '--no-js-runtimes', '--js-runtimes', 'node',
-        '--format', 'bestvideo[height<=1080][ext=mp4]+bestaudio[ext=m4a]/best[height<=1080][ext=mp4]/best',
+    command.extend([
+        '--format',
+        f'bestvideo[height<={max_height}][ext=mp4]+bestaudio[ext=m4a]/'
+        f'best[height<={max_height}][ext=mp4]/'
+        f'bestvideo[height<={max_height}]+bestaudio/best[height<={max_height}]',
         '-o', output_template,
         '--write-subs',
         '--write-auto-subs',
@@ -122,52 +191,220 @@ def download_video(url: str, output_dir: str = None) -> dict:
         '--sub-format', 'vtt',
         '--no-write-thumbnail',
         '--progress',
-        url
-    ]
+    ])
 
-    # 添加 PO Token 参数
+    rate_limit = os.getenv('YT_DLP_RATE_LIMIT', '').strip()
+    if rate_limit:
+        command.extend(['--limit-rate', rate_limit])
+    if cookies_path and Path(cookies_path).is_file():
+        command.extend(['--cookies', cookies_path])
+    command.append(url)
+    return command
+
+
+def build_channel_list_command(url: str, limit: int,
+                               ignore_config: bool = False) -> list:
+    """构造只模拟、不下载频道/播放列表条目的 yt-dlp 命令。"""
+    if classify_youtube_url(url) not in ('channel', 'playlist'):
+        raise ValueError(f"--limit 仅支持 YouTube 频道或播放列表 URL: {sanitize_sensitive_text(url)}")
+    if limit <= 0:
+        raise ValueError("--limit 必须是正整数")
+
+    return _append_common_args(
+        ['yt-dlp', '--simulate', '--flat-playlist', '--playlist-end', str(limit),
+         '--dump-json', '--no-warnings'],
+        ignore_config=ignore_config,
+    ) + [url]
+
+
+def enumerate_videos(url: str, limit: int, ignore_config: bool = False) -> dict:
+    """用 flat-playlist 枚举频道或播放列表中的视频条目。"""
+    command = build_channel_list_command(url, limit, ignore_config=ignore_config)
+    result = subprocess.run(command, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise RuntimeError(f"枚举视频失败: {sanitize_sensitive_text(result.stderr.strip())}")
+
+    entries = []
+    for line in result.stdout.splitlines():
+        if not line.strip():
+            continue
+        try:
+            raw_entry = json.loads(line)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(f"yt-dlp 返回了无效条目 JSON: {exc}") from exc
+        video_id = raw_entry.get('id')
+        entry_url = raw_entry.get('webpage_url') or raw_entry.get('url')
+        if video_id and (not entry_url or entry_url == video_id):
+            entry_url = f'https://www.youtube.com/watch?v={video_id}'
+        entries.append({
+            'id': video_id,
+            'url': entry_url,
+            'title': raw_entry.get('title'),
+            'duration': raw_entry.get('duration'),
+            'thumbnails': raw_entry.get('thumbnails'),
+        })
+
+    return {'url': url, 'count': len(entries), 'entries': entries}
+
+
+def get_ytdlp_version() -> str:
+    """返回 yt-dlp 当前版本；命令不可用时返回空字符串。"""
+    try:
+        result = subprocess.run(
+            ['yt-dlp', '--version'], capture_output=True, text=True, timeout=10
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return ''
+    return result.stdout.strip() if result.returncode == 0 else ''
+
+
+def warn_if_ytdlp_outdated(today: date = None) -> str:
+    """版本日期超过 90 天时提示升级，不自动改动用户环境。"""
+    version = get_ytdlp_version()
+    match = YTDLP_DATE_PATTERN.fullmatch(version)
+    if match:
+        try:
+            released = datetime.strptime(version, '%Y.%m.%d').date()
+            age = ((today or date.today()) - released).days
+            if age > 90:
+                print(
+                    f"⚠️  yt-dlp 版本 {version} 已有 {age} 天；可运行 "
+                    "--upgrade-ytdlp 或 pip install -U yt-dlp 升级。",
+                    file=sys.stderr,
+                )
+        except ValueError:
+            pass
+    return version
+
+
+def upgrade_ytdlp() -> bool:
+    """显式升级 yt-dlp，并报告升级后的版本。"""
+    try:
+        result = subprocess.run(
+            [sys.executable, '-m', 'pip', 'install', '-U', 'yt-dlp'],
+            capture_output=True,
+            text=True,
+        )
+    except OSError as exc:
+        print(f"❌ yt-dlp 升级失败: {exc}", file=sys.stderr)
+        return False
+    if result.returncode != 0:
+        details = result.stderr.strip() or result.stdout.strip()
+        print(f"❌ yt-dlp 升级失败: {sanitize_sensitive_text(details)}", file=sys.stderr)
+        print("请检查 pip 和网络，或手动运行: pip install -U yt-dlp", file=sys.stderr)
+        return False
+
+    version = get_ytdlp_version()
+    if not version:
+        print("⚠️  升级命令已完成，但无法读取 yt-dlp --version。", file=sys.stderr)
+        return False
+    print(f"✅ yt-dlp 已升级/确认版本: {version}")
+    return True
+
+
+def download_video(url: str, output_dir: str = None,
+                   no_po_token: bool = False,
+                   ignore_config: bool = False) -> dict:
+    """下载 YouTube 视频和字幕；保留原有 url、output_dir 调用方式。"""
+    if classify_youtube_url(url) != 'video':
+        raise ValueError(
+            f"需要单视频 YouTube URL，频道或列表请使用 --limit: "
+            f"{sanitize_sensitive_text(url)}"
+        )
+
+    # 在创建输出目录或查询视频前拒绝错误配置。
+    get_max_video_height()
+    configured_proxy = os.getenv('YT_DLP_PROXY', '').strip()
+    if configured_proxy:
+        validate_proxy(configured_proxy)
+
+    if output_dir is None:
+        output_dir = Path.cwd()
+    else:
+        output_dir = Path(output_dir)
+
+    print("🎬 开始下载视频...")
+    print(f"   URL: {sanitize_sensitive_text(url)}")
+    print(f"   输出目录: {output_dir}")
+
+    po_token_enabled = os.getenv('PO_TOKEN_ENABLED', 'true').lower() == 'true'
+    po_token_url = os.getenv('PO_TOKEN_PROVIDER_URL', 'http://127.0.0.1:4416')
+    use_po_token = (
+        not no_po_token and po_token_enabled and check_po_token_server(po_token_url)
+    )
     if use_po_token:
-        download_cmd.extend([
-            '--remote-components', 'ejs:github',
-            '--extractor-args', 'youtube:player_client=mweb'
-        ])
+        print(f"   ✅ PO Token 服务已启用: {po_token_url}")
+    elif po_token_enabled and not no_po_token:
+        print("   ⚠️  PO Token 服务未运行，尝试其他方式...")
 
-    # 添加 Cookies
-    if cookies_path and Path(cookies_path).exists():
-        download_cmd.extend(['--cookies', cookies_path])
+    print("\n📊 获取视频信息...")
+    info_result = subprocess.run(
+        build_info_command(url, no_po_token=no_po_token,
+                           ignore_config=ignore_config,
+                           use_po_token=use_po_token),
+        capture_output=True,
+        text=True,
+    )
+    if info_result.returncode != 0:
+        raise RuntimeError(
+            f"获取视频信息失败: {sanitize_sensitive_text(info_result.stderr.strip())}"
+        )
+    try:
+        raw_info = json.loads(info_result.stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError(f"yt-dlp 返回了无效 JSON: {exc}") from exc
 
-    subprocess.run(download_cmd, check=True)
+    require_single_video_info(raw_info)
 
-    # 查找下载的视频文件
+    output_dir = ensure_directory(output_dir)
+    info = {field: raw_info.get(field) for field in VIDEO_INFO_FIELDS}
+    title = info.get('title') or 'Unknown'
+    duration = info.get('duration')
+    video_id = info.get('id') or 'unknown'
+    print(f"   标题: {title}")
+    print(f"   时长: {get_video_duration_display(duration or 0)}")
+    print(f"   视频ID: {video_id}")
+
+    print("\n📥 开始下载...")
+    output_template = str(output_dir / f'{video_id}.%(ext)s')
+    cookies_path = os.getenv('YOUTUBE_COOKIES_PATH', '').strip()
+    download_cmd = build_download_command(
+        url, output_template, use_po_token=use_po_token,
+        cookies_path=cookies_path, ignore_config=ignore_config,
+    )
+    download_result = subprocess.run(download_cmd, capture_output=True, text=True)
+    if download_result.returncode != 0:
+        safe_stderr = sanitize_sensitive_text(download_result.stderr or '').strip()
+        detail = f": {safe_stderr}" if safe_stderr else ''
+        raise RuntimeError(f"视频下载失败，yt-dlp 退出码 {download_result.returncode}{detail}")
+    if download_result.stdout:
+        print(sanitize_sensitive_text(download_result.stdout), end='')
+    if download_result.stderr:
+        print(sanitize_sensitive_text(download_result.stderr), end='', file=sys.stderr)
+
     video_path = None
-    for ext in ['.mp4', '.webm', '.mkv']:
+    for ext in ('.mp4', '.webm', '.mkv'):
         potential = output_dir / f'{video_id}{ext}'
         if potential.exists():
             video_path = potential
             break
-
     if not video_path:
-        raise Exception("Video file not found after download")
+        raise RuntimeError("Video file not found after download")
 
-    # 查找字幕文件（支持中文和英文）
     subtitle_path = None
-    for lang in ['.zh', '.zh-CN', '.zh-Hans', '.zh-TW', '.zh-Hant', '.en']:
+    for lang in ('.zh', '.zh-CN', '.zh-Hans', '.zh-TW', '.zh-Hant', '.en'):
         potential = output_dir / f'{video_id}{lang}.vtt'
         if potential.exists():
             subtitle_path = potential
             break
 
-    # 获取文件大小
     file_size = video_path.stat().st_size
-
     print(f"\n✅ 视频下载完成: {video_path.name}")
     print(f"   大小: {format_file_size(file_size)}")
-
     if subtitle_path and subtitle_path.exists():
         print(f"✅ 字幕下载完成: {subtitle_path.name}")
     else:
-        print(f"⚠️  未找到字幕，将使用 Whisper 生成...")
-        # 尝试使用 Whisper 生成字幕
+        print("⚠️  未找到字幕，将使用 Whisper 生成...")
         whisper_result = generate_subtitle_with_whisper(str(video_path), output_dir)
         if whisper_result:
             subtitle_path = Path(whisper_result)
@@ -179,19 +416,14 @@ def download_video(url: str, output_dir: str = None) -> dict:
         'title': title,
         'duration': duration,
         'file_size': file_size,
-        'video_id': video_id
+        'video_id': video_id,
     }
 
 
-def generate_subtitle_with_whisper(video_path: str, output_dir: Path) -> str:
-    """
-    使用 Whisper 生成字幕
-
-    Returns:
-        str: 生成的字幕文件路径，失败返回 None
-    """
+def generate_subtitle_with_whisper(video_path: str, output_dir: Path,
+                                   language: str = None) -> str:
+    """使用 Whisper 生成字幕；只将明确的语言代码传给子进程。"""
     try:
-        # 检查 whisper_gpu.py 是否存在
         whisper_script = Path(__file__).parent / 'whisper_gpu.py'
         if not whisper_script.exists():
             print("   ⚠️  whisper_gpu.py 脚本不存在，跳过自动生成字幕")
@@ -199,52 +431,114 @@ def generate_subtitle_with_whisper(video_path: str, output_dir: Path) -> str:
 
         video_name = Path(video_path).stem
         output_path = output_dir / f'{video_name}.whisper.vtt'
+        command = ['python3', str(whisper_script), video_path, '-o', str(output_path)]
+        if language and re.fullmatch(r'[a-zA-Z]{2,3}', language.strip()):
+            command.extend(['-l', language.strip().lower()])
 
-        print(f"   🤖 正在使用 Whisper 生成字幕...")
-
+        print("   🤖 正在使用 Whisper 生成字幕...")
         result = subprocess.run(
-            ['python3', str(whisper_script), video_path, '-o', str(output_path)],
-            capture_output=True,
-            text=True,
-            timeout=600
+            command, capture_output=True, text=True, timeout=600
         )
-
         if result.returncode == 0 and output_path.exists():
             return str(output_path)
-        else:
-            print(f"   ⚠️  Whisper 生成失败: {result.stderr}")
-            return None
-
-    except Exception as e:
-        print(f"   ⚠️  Whisper 生成出错: {e}")
+        print(f"   ⚠️  Whisper 生成失败: {sanitize_sensitive_text(result.stderr)}")
+        return None
+    except Exception as exc:
+        print(f"   ⚠️  Whisper 生成出错: {sanitize_sensitive_text(str(exc))}")
         return None
 
 
-def main():
-    """命令行入口"""
-    if len(sys.argv) < 2:
-        print("Usage: python download_video.py <youtube_url> [output_dir]")
-        print("\nExample:")
-        print("  python download_video.py https://youtube.com/watch?v=Ckt1cj0xjRM")
-        print("  python download_video.py https://youtube.com/watch?v=Ckt1cj0xjRM ~/Downloads")
-        print("\n环境变量:")
-        print("  PO_TOKEN_ENABLED - 是否启用 PO Token (默认: true)")
-        print("  YOUTUBE_COOKIES_PATH - Cookies 文件路径")
-        print("  WHISPER_MODEL - Whisper 模型 (默认: medium)")
-        sys.exit(1)
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        description='查询或下载 YouTube 视频；原有 URL 和输出目录位置参数仍可使用。',
+        allow_abbrev=False,
+    )
+    parser.add_argument('url', nargs='?', help='YouTube 视频、频道或播放列表 URL')
+    parser.add_argument('output_dir', nargs='?', help='下载输出目录（默认当前目录）')
+    parser.add_argument('--output-dir', dest='output_dir_option',
+                        help=argparse.SUPPRESS)
+    parser.add_argument('--info-only', action='store_true',
+                        help='只查询单视频元数据，并将 JSON 写到标准输出')
+    parser.add_argument('--limit', type=int,
+                        help='枚举频道/播放列表的前 N 条视频，输出 JSON')
+    parser.add_argument('--no-po-token', action='store_true',
+                        help='不连接配置的 PO Token 服务')
+    parser.add_argument('--ignore-config', action='store_true',
+                        help='让 yt-dlp 忽略本机全局配置')
+    parser.add_argument('--upgrade-ytdlp', action='store_true',
+                        help='显式使用当前 Python 的 pip 升级 yt-dlp')
+    return parser
 
-    url = sys.argv[1]
-    output_dir = sys.argv[2] if len(sys.argv) > 2 else None
 
+def parse_cli_args(argv=None):
+    """解析 CLI，同时保护旧调用中以 ``-`` 开头的第二个位置参数。"""
+    raw_args = list(sys.argv[1:] if argv is None else argv)
+    help_or_option = {
+        '-h', '--help', '--info-only', '--limit', '--no-po-token',
+        '--ignore-config', '--output-dir',
+    }
+    second_is_known_option = (
+        len(raw_args) >= 2
+        and (raw_args[1] in help_or_option
+             or raw_args[1].startswith('--limit=')
+             or raw_args[1].startswith('--output-dir='))
+    )
+    if (len(raw_args) >= 2
+            and classify_youtube_url(raw_args[0]) != 'invalid'
+            and raw_args[1].startswith('-')
+            and not second_is_known_option):
+        raw_args[1] = f'--output-dir={raw_args[1]}'
+    parser = build_parser()
+    args = parser.parse_args(raw_args)
+    if args.output_dir and args.output_dir_option:
+        parser.error('output_dir 位置参数与 --output-dir 不能同时使用')
+    args.output_dir = args.output_dir_option or args.output_dir
+    return parser, args, raw_args
+
+
+def main() -> int:
+    parser, args, raw_args = parse_cli_args()
+
+    if args.upgrade_ytdlp:
+        if len(raw_args) != 1:
+            parser.error('--upgrade-ytdlp 必须作为唯一参数独立调用')
+        return 0 if upgrade_ytdlp() else 1
+    if not args.url:
+        parser.error('请提供 YouTube URL，或使用 --upgrade-ytdlp')
+    if args.info_only and args.limit is not None:
+        parser.error('--info-only 与 --limit 不能同时使用')
+    if args.limit is not None and args.output_dir is not None:
+        parser.error('--limit 模式不接受 output_dir')
+
+    warn_if_ytdlp_outdated()
     try:
-        result = download_video(url, output_dir)
-        print("\n" + "="*60)
+        url_type = classify_youtube_url(args.url)
+        if url_type == 'invalid' or not validate_url(args.url):
+            raise ValueError(f"无效的 YouTube URL: {args.url}")
+        if args.limit is not None:
+            result = enumerate_videos(args.url, args.limit,
+                                      ignore_config=args.ignore_config)
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+            return 0
+        if args.info_only:
+            result = fetch_video_info(args.url, no_po_token=args.no_po_token,
+                                      ignore_config=args.ignore_config)
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+            return 0
+
+        result = download_video(
+            args.url, args.output_dir,
+            no_po_token=args.no_po_token,
+            ignore_config=args.ignore_config,
+        )
+        print("\n" + "=" * 60)
         print("下载结果 (JSON):")
         print(json.dumps(result, indent=2, ensure_ascii=False))
-    except Exception as e:
-        print(f"\n❌ 错误: {str(e)}")
-        sys.exit(1)
+        return 0
+    except Exception as exc:
+        print(f"❌ 错误: {sanitize_sensitive_text(str(exc))}", file=sys.stderr)
+        return 1
 
 
-if __name__ == "__main__":
-    main()
+if __name__ == '__main__':
+    sys.exit(main())

@@ -8,6 +8,7 @@ import re
 import os
 from pathlib import Path
 from datetime import datetime
+from urllib.parse import parse_qs, urlparse
 
 
 def time_to_seconds(time_str: str) -> float:
@@ -103,7 +104,7 @@ def sanitize_filename(filename: str, max_length: int = 100) -> str:
     """
     # 移除或替换非法字符
     # Windows/Mac/Linux 通用的非法字符
-    illegal_chars = r'[<>:"/\\|?*]'
+    illegal_chars = r'[<>:"/\\|?*，]'
     filename = re.sub(illegal_chars, '_', filename)
 
     # 移除开头和结尾的空格和点
@@ -114,6 +115,9 @@ def sanitize_filename(filename: str, max_length: int = 100) -> str:
 
     # 移除连续的下划线
     filename = re.sub(r'_+', '_', filename)
+    filename = filename.strip('._ ')
+    if not filename:
+        filename = 'untitled'
 
     # 限制长度
     if len(filename) > max_length:
@@ -125,7 +129,7 @@ def sanitize_filename(filename: str, max_length: int = 100) -> str:
         else:
             filename = filename[:max_length]
 
-    return filename
+    return filename or 'untitled'
 
 
 def create_output_dir(base_dir: str = None) -> Path:
@@ -257,32 +261,61 @@ def get_video_duration_display(seconds: float) -> str:
         return f"{minutes:02d}:{secs:02d}"
 
 
+def classify_youtube_url(url: str) -> str:
+    """分类 YouTube 视频、播放列表和频道 URL；不支持的地址返回 ``invalid``。"""
+    try:
+        parsed = urlparse(url.strip())
+        port = parsed.port
+    except (AttributeError, ValueError):
+        return 'invalid'
+
+    if parsed.scheme not in ('http', 'https') or not parsed.hostname:
+        return 'invalid'
+    if port is not None and not 1 <= port <= 65535:
+        return 'invalid'
+
+    host = parsed.hostname.lower().rstrip('.')
+    path = [part for part in parsed.path.split('/') if part]
+    normalized_path = parsed.path[:-1] if parsed.path.endswith('/') else parsed.path
+    if host == 'youtu.be' or host.endswith('.youtu.be'):
+        if (len(path) == 1 and normalized_path == f'/{path[0]}'
+                and re.fullmatch(r'[A-Za-z0-9_-]{11}', path[0])):
+            return 'video'
+        return 'invalid'
+    if host != 'youtube.com' and not host.endswith('.youtube.com'):
+        return 'invalid'
+
+    if normalized_path == '/watch':
+        video_id = parse_qs(parsed.query).get('v', [None])[0]
+        return 'video' if video_id and re.fullmatch(r'[A-Za-z0-9_-]{11}', video_id) else 'invalid'
+    if len(path) == 2 and normalized_path == f'/{path[0]}/{path[1]}' and path[0] == 'embed':
+        video_id = path[1]
+        if video_id == 'videoseries':
+            return 'invalid'
+        return 'video' if re.fullmatch(r'[A-Za-z0-9_-]{11}', video_id) else 'invalid'
+    if len(path) == 2 and normalized_path == f'/{path[0]}/{path[1]}' and path[0] == 'shorts':
+        return 'video' if re.fullmatch(r'[A-Za-z0-9_-]{11}', path[1]) else 'invalid'
+    if len(path) == 1 and normalized_path == '/playlist' and path[0] == 'playlist':
+        return 'playlist' if parse_qs(parsed.query).get('list', [None])[0] else 'invalid'
+
+    if path and path[0].startswith('@'):
+        if not path[0][1:] or normalized_path != '/' + '/'.join(path):
+            return 'invalid'
+        return 'channel' if len(path) == 1 or (len(path) == 2 and path[1] in ('videos', 'shorts')) else 'invalid'
+    if len(path) >= 2 and path[0] in ('channel', 'c', 'user'):
+        if normalized_path != '/' + '/'.join(path):
+            return 'invalid'
+        if path[0] == 'channel' and len(path) == 2:
+            return 'channel'
+        if len(path) == 3 and path[2] in ('videos', 'shorts'):
+            return 'channel'
+
+    return 'invalid'
+
+
 def validate_url(url: str) -> bool:
-    """
-    验证 YouTube URL 格式
-
-    Args:
-        url: YouTube URL
-
-    Returns:
-        bool: 是否有效
-
-    Examples:
-        >>> validate_url("https://youtube.com/watch?v=Ckt1cj0xjRM")
-        True
-        >>> validate_url("https://youtu.be/Ckt1cj0xjRM")
-        True
-        >>> validate_url("invalid_url")
-        False
-    """
-    # 支持的 YouTube URL 格式
-    patterns = [
-        r'https?://(?:www\.)?youtube\.com/watch\?v=[\w-]+',
-        r'https?://(?:www\.)?youtu\.be/[\w-]+',
-        r'https?://(?:www\.)?youtube\.com/embed/[\w-]+',
-    ]
-
-    return any(re.match(pattern, url) for pattern in patterns)
+    """验证 YouTube 视频、频道或播放列表 URL。"""
+    return classify_youtube_url(url) != 'invalid'
 
 
 def ensure_directory(path: Path) -> Path:
@@ -305,13 +338,16 @@ if __name__ == "__main__":
     print("Testing utils.py...")
 
     # 测试时间转换
-    assert time_to_seconds("01:23:45.678") == 5025.678
-    assert time_to_seconds("23:45.678") == 1425.678
-    assert time_to_seconds("45.678") == 45.678
+    assert abs(time_to_seconds("01:23:45.678") - 5025.678) < 1e-6
+    assert abs(time_to_seconds("23:45.678") - 1425.678) < 1e-6
+    assert abs(time_to_seconds("45.678") - 45.678) < 1e-6
 
     # 测试文件名清理
     assert sanitize_filename("Hello: World?") == "Hello_World"
     assert sanitize_filename("AGI 不是时间点，是指数曲线") == "AGI_不是时间点_是指数曲线"
+    assert sanitize_filename("///") == "untitled"
+    assert sanitize_filename("..") == "untitled"
+    assert sanitize_filename("_.._") == "untitled"
 
     # 测试时间范围解析
     assert parse_time_range("00:00 - 03:15") == (0.0, 195.0)
@@ -320,6 +356,21 @@ if __name__ == "__main__":
     # 测试 URL 验证
     assert validate_url("https://youtube.com/watch?v=Ckt1cj0xjRM") == True
     assert validate_url("https://youtu.be/Ckt1cj0xjRM") == True
+    assert validate_url("https://youtu.be/Ckt1cj0xjRM/") == True
+    assert validate_url("https://youtube.com/embed/Ckt1cj0xjRM") == True
+    assert validate_url("https://www.youtube.com/embed/Ckt1cj0xjRM/") == True
+    assert validate_url("https://youtube.com/shorts/Ckt1cj0xjRM") == True
+    assert validate_url("https://www.youtube.com/shorts/Ckt1cj0xjRM/") == True
+    assert validate_url("https://youtu.be/abcdefghijk/extra") == False
+    assert validate_url("https://youtube.com/shorts/x") == False
+    assert validate_url("https://youtube.com:bad/watch?v=Ckt1cj0xjRM") == False
+    assert validate_url("https://youtube.com/embed/videoseries") == False
+    assert validate_url("https://youtube.com/playlist/extra?list=PL123") == False
+    assert validate_url("https://youtube.com/@") == False
+    assert validate_url("https://youtube.com/watch?v=Ckt1cj0xjRM&list=PL123") == True
+    assert classify_youtube_url("https://youtube.com/@handle/videos") == 'channel'
+    assert classify_youtube_url("https://youtube.com/@handle/shorts") == 'channel'
+    assert classify_youtube_url("https://youtube.com/playlist?list=PL123") == 'playlist'
     assert validate_url("invalid_url") == False
 
     print("✅ All tests passed!")

@@ -46,6 +46,27 @@ function Test-Command($cmd) {
     return [bool](Get-Command -Name $cmd -ErrorAction SilentlyContinue)
 }
 
+function Copy-SkillDirectoryContents {
+    param(
+        [string]$SourcePath,
+        [string]$DestinationPath,
+        [string[]]$ExcludedNames
+    )
+
+    New-Item -ItemType Directory -Path $DestinationPath -Force | Out-Null
+    foreach ($item in (Get-ChildItem -LiteralPath $SourcePath -Force)) {
+        if ($ExcludedNames -contains $item.Name) {
+            continue
+        }
+        $destinationItem = Join-Path $DestinationPath $item.Name
+        if ($item.PSIsContainer) {
+            Copy-SkillDirectoryContents -SourcePath $item.FullName -DestinationPath $destinationItem -ExcludedNames $ExcludedNames
+        } else {
+            Copy-Item -LiteralPath $item.FullName -Destination $destinationItem -Force
+        }
+    }
+}
+
 # Get script directory
 $ScriptDir = Split-Path -Parent $MyInvocation.MyCommand.Path
 
@@ -65,8 +86,7 @@ function Main {
             Write-Info "Installation cancelled"
             exit 0
         }
-        Write-Info "Removing old version..."
-        Remove-Item -Recurse -Force $SkillDir
+        Write-Info "Replacing project files and preserving any existing .env"
     }
 
     # 3. Create directory
@@ -77,15 +97,12 @@ function Main {
     # 4. Copy files
     Write-Info "Copying project files..."
 
-    # Get all files except exclusions
+    # Copy directory contents into existing matching directories without nesting them.
     $exclusions = @('.git', 'venv', '__pycache__', 'youtube-clips', '.env', '.gitignore')
-    Get-ChildItem -Path $ScriptDir -Exclude $exclusions | ForEach-Object {
-        $dest = Join-Path $SkillDir $_.Name
-        if ($_.PSIsContainer) {
-            Copy-Item -Path $_.FullName -Destination $dest -Recurse -Force
-        } else {
-            Copy-Item -Path $_.FullName -Destination $dest -Force
-        }
+    Copy-SkillDirectoryContents -SourcePath $ScriptDir -DestinationPath $SkillDir -ExcludedNames $exclusions
+    $EnvExampleSource = Join-Path $ScriptDir '.env.example'
+    if (Test-Path -LiteralPath $EnvExampleSource -PathType Leaf) {
+        Copy-Item -LiteralPath $EnvExampleSource -Destination (Join-Path $SkillDir '.env.example') -Force
     }
     Write-Success "Files copied"
 
@@ -119,8 +136,21 @@ function Main {
     Write-Info "Installing Python dependencies..."
     Set-Location $SkillDir
 
-    & $PythonCmd -m pip install -q yt-dlp pysrt python-dotenv
+    & $PythonCmd -m pip install -q -U yt-dlp
+    if ($LASTEXITCODE -ne 0) {
+        throw "yt-dlp upgrade failed (exit code $LASTEXITCODE)"
+    }
+    & $PythonCmd -m pip install -q pysrt python-dotenv
+    if ($LASTEXITCODE -ne 0) {
+        throw "Python dependency installation failed (exit code $LASTEXITCODE)"
+    }
     Write-Success "Python dependencies installed (yt-dlp, pysrt, python-dotenv)"
+    $InstalledYtDlpVersion = & $PythonCmd -m yt_dlp --version 2>$null
+    if ($?) {
+        Write-Info "yt-dlp installed/updated version: $InstalledYtDlpVersion"
+    } else {
+        Write-Warning "Could not read yt-dlp version after installation"
+    }
 
     # 8. Install PO Token Provider (optional)
     Write-Header "Installing PO Token Provider (Optional)"
@@ -304,9 +334,11 @@ function Main {
     # 12. Create .env file
     Write-Header "Configuration"
 
-    if (Test-Path "$SkillDir\.env.example") {
+    if (Test-Path -LiteralPath (Join-Path $SkillDir '.env')) {
+        Write-Info "Existing .env configuration preserved"
+    } elseif (Test-Path -LiteralPath (Join-Path $SkillDir '.env.example')) {
         Write-Info "Creating .env file..."
-        Copy-Item "$SkillDir\.env.example" "$SkillDir\.env"
+        Copy-Item -LiteralPath (Join-Path $SkillDir '.env.example') -Destination (Join-Path $SkillDir '.env')
         Write-Success ".env file created"
         Write-Info "Config file location: $SkillDir\.env"
         Write-Info "To customize: notepad $SkillDir\.env"

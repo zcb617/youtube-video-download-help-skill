@@ -69,8 +69,7 @@ main() {
             print_info "安装已取消"
             exit 0
         fi
-        print_info "删除旧版本..."
-        rm -rf "$SKILL_DIR"
+        print_info "覆盖项目文件，保留现有 .env 配置"
     fi
 
     # 3. 创建目录
@@ -84,8 +83,21 @@ main() {
     # 获取当前脚本所在目录（即项目根目录）
     SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
-    # 复制所有必要文件
-    cp -r "$SCRIPT_DIR"/* "$SKILL_DIR/"
+    # 显式跳过用户配置和开发/运行目录，不依赖 dotglob 的默认状态。
+    shopt -s nullglob
+    for source_item in "$SCRIPT_DIR"/*; do
+        item_name="$(basename "$source_item")"
+        case "$item_name" in
+            .env|.git|venv|__pycache__|youtube-clips|.gitignore)
+                continue
+                ;;
+        esac
+        cp -r "$source_item" "$SKILL_DIR/"
+    done
+    shopt -u nullglob
+    if [ -f "$SCRIPT_DIR/.env.example" ]; then
+        cp "$SCRIPT_DIR/.env.example" "$SKILL_DIR/.env.example"
+    fi
 
     # 排除不需要的文件
     if [ -d "$SKILL_DIR/.git" ]; then
@@ -100,10 +112,6 @@ main() {
     if [ -d "$SKILL_DIR/youtube-clips" ]; then
         rm -rf "$SKILL_DIR/youtube-clips"
     fi
-    if [ -f "$SKILL_DIR/.env" ]; then
-        rm "$SKILL_DIR/.env"
-    fi
-
     print_success "文件复制完成"
 
     # 5. 检查 Python
@@ -129,12 +137,22 @@ main() {
 
     # 尝试使用 pip3，如果不存在则使用 pip
     if command_exists pip3; then
-        pip3 install -q yt-dlp pysrt python-dotenv
+        pip3 install -q -U yt-dlp
+        pip3 install -q pysrt python-dotenv
     else
-        pip install -q yt-dlp pysrt python-dotenv
+        pip install -q -U yt-dlp
+        pip install -q pysrt python-dotenv
     fi
 
     print_success "Python 依赖安装完成（yt-dlp、pysrt、python-dotenv）"
+    if command_exists yt-dlp; then
+        YT_DLP_INSTALLED_VERSION=$(yt-dlp --version)
+    elif python3 -m yt_dlp --version >/dev/null 2>&1; then
+        YT_DLP_INSTALLED_VERSION=$(python3 -m yt_dlp --version)
+    else
+        YT_DLP_INSTALLED_VERSION="未知（请检查 PATH）"
+    fi
+    print_info "yt-dlp 安装/升级后版本: $YT_DLP_INSTALLED_VERSION"
 
     # 8. 安装 PO Token Provider（可选，用于绕过 YouTube 验证）
     print_header "安装 PO Token Provider（可选）"
@@ -304,7 +322,9 @@ main() {
     # 12. 创建 .env 文件
     print_header "配置环境变量"
 
-    if [ -f "$SKILL_DIR/.env.example" ]; then
+    if [ -f "$SKILL_DIR/.env" ]; then
+        print_info "目标目录已有 .env，保留现有配置"
+    elif [ -f "$SKILL_DIR/.env.example" ]; then
         print_info "创建 .env 文件..."
         cp "$SKILL_DIR/.env.example" "$SKILL_DIR/.env"
         print_success ".env 文件已创建"
