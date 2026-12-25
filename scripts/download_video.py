@@ -181,9 +181,9 @@ def build_download_command(url: str, output_template: str,
 
     command.extend([
         '--format',
-        f'bestvideo[height<={max_height}][ext=mp4]+bestaudio[ext=m4a]/'
-        f'best[height<={max_height}][ext=mp4]/'
-        f'bestvideo[height<={max_height}]+bestaudio/best[height<={max_height}]',
+        f'bestvideo[height<=?{max_height}][ext=mp4]+bestaudio[ext=m4a]/'
+        f'best[height<=?{max_height}][ext=mp4]/'
+        f'bestvideo[height<=?{max_height}]+bestaudio/best[height<=?{max_height}]',
         '-o', output_template,
         '--write-subs',
         '--write-auto-subs',

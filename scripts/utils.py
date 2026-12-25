@@ -282,8 +282,8 @@ def classify_youtube_url(url: str) -> str:
                 and re.fullmatch(r'[A-Za-z0-9_-]{11}', path[0])):
             return 'video'
         return 'invalid'
-    if host != 'youtube.com' and not host.endswith('.youtube.com'):
-        return 'invalid'
+    # if host != 'youtube.com' and not host.endswith('.youtube.com'):
+    #     return 'invalid'
 
     if normalized_path == '/watch':
         video_id = parse_qs(parsed.query).get('v', [None])[0]
