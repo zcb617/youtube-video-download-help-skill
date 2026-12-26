@@ -106,6 +106,16 @@ ffmpeg -filters 2>&1 | grep subtitles
 
 ## 使用方法
 
+### 按网址下载单个视频
+
+```bash
+python3 scripts/download_video.py "<视频网址>" [输出目录]
+```
+
+支持 `yt-dlp` 能识别的 HTTP/HTTPS 视频页面和视频直链，不限制网站。例如可传入 X 视频的 MP4 直链。非 YouTube 网址只下载视频，不自动下载字幕或启动 Whisper；YouTube 的原有字幕流程不变。
+
+脚本每次下载一个视频；YouTube 频道或播放列表仍使用 `--limit` 枚举。X 长文网址本身能否解析取决于 `yt-dlp`，如果不能解析，需要提供长文中实际的视频地址。
+
 ### 在 Claude Code 中使用
 
 只需告诉 Claude 剪辑一个 YouTube 视频：

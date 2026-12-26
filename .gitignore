@@ -45,6 +45,7 @@ tmp/
 *.srt
 test_*.py
 *_test.py
+!tests/test_*.py
 
 # Logs
 *.log

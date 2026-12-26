@@ -257,6 +257,16 @@ ffmpeg -filters | findstr subtitles
 
 ## Usage
 
+### Download one video by URL
+
+```bash
+python3 scripts/download_video.py "<video-url>" [output-directory]
+```
+
+The downloader accepts HTTP/HTTPS video pages and direct media URLs supported by `yt-dlp`, including an X video MP4 URL. For non-YouTube URLs it downloads the video without automatically fetching subtitles or running Whisper; the existing YouTube subtitle workflow is unchanged.
+
+Each download handles one video. Use `--limit` to enumerate a YouTube channel or playlist. Whether an X Article URL can be parsed depends on `yt-dlp`; if it cannot, provide the actual video URL instead.
+
 ### In Claude Code
 
 Simply tell Claude to clip a YouTube video:
