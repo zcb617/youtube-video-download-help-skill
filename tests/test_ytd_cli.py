@@ -5,9 +5,11 @@ import os
 from pathlib import Path
 import shlex
 import shutil
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import unittest
 from unittest.mock import patch
 
@@ -148,6 +150,188 @@ else:
         error = self.invoke('download', VIDEO + '?failure', '--json', status=1)
         self.assertIn('failed', error)
         self.assertNotIn('secret', error + self.logs)
+
+    def test_transcript_only_returns_full_text_timing_and_files_without_video(self):
+        self.env.update(AUTO_TRANSCRIBE='true', WHISPER_MODEL='missing-model')
+        self.executable('yt-dlp', '''import json, sys
+from pathlib import Path
+args = sys.argv[1:]
+assert '--ignore-config' in args
+if '--dump-single-json' in args:
+    assert '--simulate' in args and '--no-playlist' in args and '--no-check-formats' in args
+    assert args[-1] == 'https://www.youtube.com/watch?v=Ckt1cj0xjRM'
+    print(json.dumps({'id': 'Ckt1cj0xjRM', 'channel_id': 'UC' + 'x' * 22,
+                     'title': '字幕样片', 'channel': '样片频道', 'duration': 3,
+                     'extractor_key': 'Youtube', 'live_status': 'not_live', 'media_type': 'video',
+                     'upload_date': '20200102', 'language': 'zh', 'formats': [],
+                     'subtitles': {'zh': [{'ext': 'vtt', 'url': 'https://example.invalid/?lang=zh'}]},
+                     'automatic_captions': {}}))
+else:
+    assert '--skip-download' in args and '--write-subs' in args
+    payload = json.load(sys.stdin)
+    assert 'formats' not in payload and 'webpage_url' not in payload
+    path = Path(args[args.index('-o') + 1].replace('.%(ext)s', '.original.vtt'))
+    path.write_text('WEBVTT\\n\\n00:00:00.100 --> 00:00:02.000\\n'
+                    + '原创测试内容。' * 2000 + '结尾。\\n', encoding='utf-8')
+''')
+        args = ('download', VIDEO, '--transcript-only', '--no-po-token', '-o', '录 文')
+        result = self.invoke(*args, '--json')
+        self.assertEqual(result['text'], '原创测试内容。' * 2000 + '结尾。')
+        self.assertEqual((result['source'], result['language'], result['channelId']), ('manual', 'zh', 'UC' + 'x' * 22))
+        self.assertEqual(result['segments'][0]['startMs'], 100)
+        txt, structured = Path(result['transcript_path']), Path(result['transcript_json_path'])
+        self.assertEqual(txt.read_text(encoding='utf-8'), result['text'])
+        self.assertEqual(json.loads(structured.read_text(encoding='utf-8')), result)
+        self.assertEqual(set(txt.parent.iterdir()), {txt, structured})
+        self.assertIn('已有', self.invoke(*args, '--json', status=1))
+        display = self.invoke('download', VIDEO, '--transcript-only', '-o', 'plain')
+        self.assertIn('字幕样片', display)
+        self.assertIn('结尾。', display)
+
+    def test_transcript_file_collision_rolls_back_only_its_own_file(self):
+        txt, structured = self.cwd / 'transcript.txt', self.cwd / 'transcript.json'
+        link = os.link
+
+        def competing_output(source, destination):
+            if destination == structured:
+                structured.write_text('另一任务的成果', encoding='utf-8')
+            link(source, destination)
+
+        with patch.object(os, 'link', side_effect=competing_output), self.assertRaises(FileExistsError):
+            ytd_cli.save_transcript(self.cwd, (txt, structured), {'text': '本次全文'})
+        self.assertFalse(txt.exists())
+        self.assertEqual(structured.read_text(encoding='utf-8'), '另一任务的成果')
+        self.assertEqual(set(self.cwd.iterdir()), {self.bin, structured})
+
+    def test_transcript_rejects_non_video_urls_and_conflicting_options(self):
+        self.executable('yt-dlp', 'from pathlib import Path; Path("called").touch()\n')
+        for url in (CHANNEL, 'https://example.invalid/watch?v=Ckt1cj0xjRM',
+                    'https://www.youtube.com/playlist?list=test', 'https://www.youtube.com/shorts/Ckt1cj0xjRM',
+                    'https://www.youtube.com/watch?v=Ckt1cj0xjRM&v=TestVideo01', 'https://youtu.be/test'):
+            with self.subTest(url=url):
+                self.invoke('download', url, '--transcript-only', '--json', status=2)
+        for flags in (['--no-transcribe'], ['--no-subtitles'], ['--auto-transcribe'], ['-l', 'en'], ['--source', 'modelscope']):
+            with self.subTest(flags=flags):
+                self.invoke('download', VIDEO, '--transcript-only', *flags, '--json', status=2)
+        self.assertFalse((self.cwd / 'called').exists())
+
+    def test_transcript_audio_is_original_only_and_never_downloads_model(self):
+        work = self.cwd / 'temp'
+        work.mkdir()
+        log = self.cwd / 'requests'
+        self.env.update(TMPDIR=str(work), REQUEST_LOG=str(log), WHISPER_LANGUAGE='en', WHISPER_FORCE_CPU='true')
+        self.executable('yt-dlp', '''import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+assert '--ignore-config' in args
+original = {'format_id': 'original', 'url': 'https://example.invalid/safe-audio',
+            'format_note': 'Original', 'language': 'zh', 'ext': 'webm', 'vcodec': 'none', 'acodec': 'opus'}
+if '--simulate' in args:
+    stage = 'metadata'
+    assert '--no-playlist' in args and args[-1].endswith('watch?v=Ckt1cj0xjRM')
+    print(json.dumps({'id': 'Ckt1cj0xjRM', 'channel_id': 'UC' + 'x' * 22,
+                     'title': '音频样片', 'channel': '样片频道', 'duration': 4,
+                     'extractor_key': 'Youtube', 'live_status': 'not_live', 'media_type': 'video',
+                     'upload_date': '20200102', 'language': 'en', 'subtitles': {},
+                     'formats': [original, dict(original, format_id='video', vcodec='avc1'),
+                                 dict(original, format_id='dubbed', format_note='dubbed-auto', language='en')],
+                     'automatic_captions': {'en': [{'ext': 'vtt', 'url': 'https://example.invalid/?lang=zh&tlang=en'}]}}))
+else:
+    stage = 'audio'
+    assert args[args.index('--format') + 1] == 'bestaudio[vcodec=none][acodec!=none]'
+    assert '--load-info-json' in args and '--abort-on-unavailable-fragments' in args
+    payload = json.load(sys.stdin)
+    assert payload['formats'] == [original] and 'webpage_url' not in payload
+    Path('audio.webm').write_bytes(b'safe original audio fixture')
+with open(os.environ['REQUEST_LOG'], 'a') as log:
+    log.write(stage + '\\n')
+''')
+        (self.cwd / 'av.py').write_text('''import os
+from pathlib import Path
+from types import SimpleNamespace
+class FFmpegError(Exception): pass
+class open:
+    def __init__(self, path, *, options):
+        assert options['protocol_whitelist'] == 'file' and 'hls' not in options['format_whitelist']
+        assert Path(path).read_bytes() == b'safe original audio fixture'
+        self.streams = [SimpleNamespace(type='audio')]
+        if os.getenv('TEST_MIXED'):
+            self.streams.append(SimpleNamespace(type='video'))
+    def __enter__(self): return self
+    def __exit__(self, *args): pass
+''', encoding='utf-8')
+        (self.cwd / 'faster_whisper.py').write_text('''import os
+from types import SimpleNamespace
+
+def download_model(name, local_files_only=False):
+    assert local_files_only, '不得下载模型'
+    raise OSError('本地没有命名缓存')
+
+class WhisperModel:
+    def __init__(self, model, *, device, local_files_only, compute_type):
+        assert model == os.environ['TEST_MODEL'] and local_files_only and device == 'cpu'
+        if os.getenv('TEST_EXPLICIT_GPU'):
+            import sys
+            assert '--cpu' not in sys.argv
+            assert sys.argv[sys.argv.index('--gpu') + 1] == '0'
+            assert sys.argv[sys.argv.index('--min-memory') + 1] == '99999999'
+    def transcribe(self, path, language, beam_size):
+        assert language is None, '不受 WHISPER_LANGUAGE 影响'
+        return [SimpleNamespace(start=0.25, end=4, text='这是原创音频测试。')], SimpleNamespace(
+            language=os.getenv('TEST_LANGUAGE', 'zh'), duration=4)
+''', encoding='utf-8')
+        args = ('download', VIDEO, '--transcript-only', '--json')
+        self.assertIn('ytd setup --model base --yes', self.invoke(*args, '-m', 'base', '-o', 'no-model', status=3))
+        self.assertFalse((self.cwd / 'no-model').exists())
+        self.assertEqual(list(work.iterdir()), [])
+        model = self.cwd / '本地模型'
+        model.mkdir()
+        for name in ('model.bin', 'config.json', 'tokenizer.json', 'vocabulary.txt'):
+            (model / name).write_text('fixture', encoding='utf-8')
+        self.env['TEST_MODEL'] = str(model)
+        args += ('--model-path', model.name)
+        self.env['TEST_EXPLICIT_GPU'] = '1'
+        result = self.invoke(*args, '--gpu', '0', '--min-memory', '99999999', '-o', 'recognized')
+        del self.env['TEST_EXPLICIT_GPU']
+        self.assertEqual((result['source'], result['language'], result['text']), ('whisper', 'zh', '这是原创音频测试。'))
+        self.assertEqual(result['segments'], [{'startMs': 250, 'endMs': 4000, 'text': result['text']}])
+        self.env['TEST_LANGUAGE'] = 'en'
+        self.assertIn('原声不符', self.invoke(*args, '-o', 'wrong-language', status=1))
+        self.env['TEST_MIXED'] = '1'
+        self.assertIn('单轨纯音频', self.invoke(*args, '-o', 'wrong-media', status=1))
+        self.assertEqual(log.read_text().splitlines(), ['metadata', 'audio'] * 4)
+        for path in ('wrong-language', 'wrong-media'):
+            self.assertFalse((self.cwd / path).exists())
+        self.assertEqual(list(work.iterdir()), [])
+
+    @unittest.skipUnless(os.name == 'posix', '需要 POSIX 进程信号')
+    def test_transcript_cli_termination_cleans_task_and_returns_json(self):
+        work = self.cwd / 'temp'
+        work.mkdir()
+        self.env['TMPDIR'] = str(work)
+        self.executable('yt-dlp', '''import time
+from pathlib import Path
+Path('pending.part').touch()
+time.sleep(30)
+''')
+        args = ['ytd', 'download', VIDEO, '--transcript-only', '--no-po-token', '--json', '-o', 'cancelled']
+        with subprocess.Popen(args, cwd=self.cwd, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                              text=True) as process:
+            try:
+                deadline = time.monotonic() + 5
+                while not list(work.glob('*/pending.part')):
+                    self.assertLess(time.monotonic(), deadline)
+                    time.sleep(0.01)
+                process.send_signal(signal.SIGTERM)
+                stdout, stderr = process.communicate(timeout=5)
+                self.assertEqual(process.returncode, 130, stdout + stderr)
+                error = json.loads(stdout)['error']
+                self.assertEqual((error['code'], error['detail']), ('CANCELLED', 'cancelled'))
+            finally:
+                if process.poll() is None:
+                    process.kill()
+        self.assertFalse((self.cwd / 'cancelled').exists())
+        self.assertEqual(list(work.iterdir()), [])
 
     def test_caller_controls_subtitles(self):
         self.fake_downloader()

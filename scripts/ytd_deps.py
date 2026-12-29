@@ -1,4 +1,4 @@
-"""按需检查依赖。只有 setup --yes 可以安装组件；下载时可显式启用缺字幕自动转写。"""
+"""按需检查依赖。setup 负责安装组件；下载时可显式启用缺字幕自动转写。"""
 import os
 import platform
 import subprocess
@@ -7,6 +7,7 @@ from importlib import metadata
 
 from burn_subtitles import check_libass_support
 from utils import DependencyError, runtime_tool
+from ytd_content_tools import CONTENT_FEATURES
 from whisper_cache import MODEL_SIZES, find_cached_model
 
 
@@ -43,7 +44,7 @@ def _package(name):
         return None
 
 
-def doctor(model, *, tool_checks=None, libraries=None, probe_service=True):
+def doctor(model, *, tool_checks=None, libraries=None, probe_service=True, report_ytdlp_age=True):
     checks = {}
 
     def check(name, version, hint='', available=None):
@@ -69,6 +70,9 @@ def doctor(model, *, tool_checks=None, libraries=None, probe_service=True):
         downloader = checks['yt-dlp']['available']
         ffmpeg = checks['ffmpeg']['available']
         burn = checks['subtitles']['available']
+    if report_ytdlp_age:
+        from ytd_maintenance import downloader_age
+        checks['yt-dlp'].update(downloader_age(checks['yt-dlp']['version']))
     check('bgutil-ytdlp-pot-provider', package('bgutil-ytdlp-pot-provider'), '可选：详见 README.zh-CN.md 的验证服务说明')
     running = False
     if probe_service and dotenv and os.getenv('PO_TOKEN_ENABLED', 'true').lower() == 'true':
@@ -87,9 +91,10 @@ def doctor(model, *, tool_checks=None, libraries=None, probe_service=True):
         checks['model'].update(source=cached.source, path=str(cached.path))
     features = {
         'info': downloader and dotenv, 'list': downloader and dotenv,
-        'download': downloader and dotenv, 'clip': ffmpeg,
+        'download': downloader and dotenv, 'download-x': True, 'clip': ffmpeg,
         'subtitle extract': True, 'subtitle merge': True, 'subtitle burn': burn,
         'transcribe': whisper and cached is not None,
+        **dict.fromkeys(CONTENT_FEATURES, True),
     }
     return {'checks': checks, 'features': features}
 
@@ -97,7 +102,7 @@ def doctor(model, *, tool_checks=None, libraries=None, probe_service=True):
 def setup(model, yes, source='huggingface'):
     """默认只列计划。显式指定模型才准备语音识别，其余系统组件仅提示。"""
     name = model or os.getenv('WHISPER_MODEL', 'large')
-    report = doctor(name)
+    report = doctor(name, report_ytdlp_age=False)
     packages = ['python-dotenv', 'yt-dlp']
     if model:
         packages.append('faster-whisper')
@@ -119,7 +124,7 @@ def setup(model, yes, source='huggingface'):
         from whisper_gpu import prepare_model
         prepare_model(prepare, source=source)
     if yes and (missing or prepare):
-        report = doctor(name)
+        report = doctor(name, report_ytdlp_age=False)
         for item in missing + (['model'] if prepare else []):
             if not report['checks'][item]['available']:
                 raise DependencyError(f"{item} 仍不可用：{report['checks'][item]['hint']}")

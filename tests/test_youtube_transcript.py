@@ -49,7 +49,8 @@ def info(**changes):
 
 
 class TranscriptTests(unittest.TestCase):
-    def invoke(self, *, raw=None, meta=None, responses=None, body=None, request=REQUEST, speech=False, detected='zh'):
+    def invoke(self, *, raw=None, meta=None, responses=None, body=None, request=REQUEST, speech=False,
+               detected='zh', decoded_duration=None):
         calls = []
         responses = responses or {}
 
@@ -62,6 +63,8 @@ class TranscriptTests(unittest.TestCase):
             if stage in responses:
                 (directory / 'incomplete.part').touch()
                 out = responses[stage]
+                if callable(out):
+                    out = out(command, directory, json.loads(data))
                 if isinstance(out, BaseException):
                     raise out
                 return out
@@ -69,12 +72,15 @@ class TranscriptTests(unittest.TestCase):
                 return 0, json.dumps(meta if meta is not None else info()), ''
             if stage == 'subtitle':
                 ext = command[command.index('--sub-format') + 1]
-                (directory / f'caption.original.{ext}').write_text(body if body is not None else caption(), encoding='utf-8')
+                template = command[command.index('-o') + 1]
+                path = directory / template.replace('.%(ext)s', f'.original.{ext}')
+                path.write_text(body if body is not None else caption(), encoding='utf-8')
             if stage == 'audio':
                 (directory / 'audio.webm').write_text('fake audio', encoding='utf-8')
             if stage == 'transcription':
                 (directory / 'transcript.vtt').write_text('WEBVTT\n\n00:00:0.000 --> 00:00:3.000\n测试文本。\n\n', encoding='utf-8')
-                (directory / 'report.json').write_text(json.dumps({'language': detected, 'durationSeconds': (meta or {}).get('duration', 3)}))
+                duration = decoded_duration if decoded_duration is not None else (meta or {}).get('duration', 3)
+                (directory / 'report.json').write_text(json.dumps({'language': detected, 'durationSeconds': duration}))
             return 0, '', ''
 
         output = io.StringIO()
@@ -144,6 +150,41 @@ class TranscriptTests(unittest.TestCase):
                 self.assertEqual((status, result['source'], result['language']), (0, 'automatic', 'fr'))
                 self.assertEqual([x[0] for x in calls], ['metadata', 'subtitle'])
 
+    def test_incomplete_manual_caption_tries_original_automatic_before_any_audio(self):
+        manual = track('zh', ext='vtt')
+        automatic = {**track('zh', ext='vtt'), 'url': track('zh', ext='vtt')['url'] + '&kind=asr'}
+
+        def download(command, directory, payload):
+            path = directory / command[command.index('-o') + 1].replace('.%(ext)s', '.original.vtt')
+            if payload['subtitles']['original'] == [manual]:
+                path.write_text('WEBVTT\n\n00:00:00.000 --> 00:00:02.000\n不可使用', encoding='utf-8')
+                return 1, '', 'ERROR: incomplete download'
+            self.assertEqual(payload['subtitles']['original'], [automatic])
+            self.assertFalse(any(file.read_text(encoding='utf-8').endswith('不可使用') for file in directory.rglob('*.vtt')))
+            path.write_text('WEBVTT\n\n00:00:00.000 --> 00:00:02.000\n自动字幕全文', encoding='utf-8')
+            return 0, '', ''
+
+        status, result, calls = self.invoke(meta=info(language='zh', subtitles={'zh': [manual]},
+            automatic_captions={'zh-orig': [automatic]}), responses={'subtitle': download})
+        self.assertEqual((status, result['source'], result['text']), (0, 'automatic', '自动字幕全文'))
+        self.assertEqual([item[0] for item in calls], ['metadata', 'subtitle', 'subtitle'])
+
+    def test_audio_manifest_and_incomplete_duration_are_rejected(self):
+        for candidate in ({**AUDIO, 'protocol': 'm3u8_native'}, {**AUDIO, 'url': 'https://example.invalid/audio.mpd'},
+                          {**AUDIO, 'requested_formats': [AUDIO, MIXED]}, {**AUDIO, 'fragments': [{'path': 'part'}]}):
+            status, result, calls = self.invoke(meta=info(formats=[candidate, MIXED]))
+            self.assertEqual((status, result['error']), (1, 'no_audio_only'))
+            self.assertEqual([item[0] for item in calls], ['metadata'])
+        status, result, calls = self.invoke(meta=info(duration=None))
+        self.assertEqual((status, result['error']), (1, 'audio_duration_unconfirmed'))
+        self.assertEqual([item[0] for item in calls], ['metadata'])
+        status, result, _ = self.invoke(meta=info(duration=10), decoded_duration=3)
+        self.assertEqual((status, result['error']), (1, 'audio_incomplete'))
+        self.assertNotIn('text', result)
+        status, result, calls = self.invoke(meta=info(formats=[{**AUDIO, 'filesize': 100}]))
+        self.assertEqual((status, result['error']), (1, 'audio_incomplete'))
+        self.assertEqual([item[0] for item in calls], ['metadata', 'audio'])
+
     def test_no_subtitles_uses_strict_audio_and_existing_whisper(self):
         status, result, calls = self.invoke(meta=info(timestamp=None))
         self.assertEqual((status, result['source'], result['language']), (0, 'whisper', 'zh'))
@@ -155,7 +196,7 @@ class TranscriptTests(unittest.TestCase):
         self.assertIn('bestaudio[vcodec=none][acodec!=none]', calls[1][2])
         self.assertIn('--ignore-config', calls[1][2])
         self.assertIn('--abort-on-unavailable-fragments', calls[1][2])
-        self.assertTrue(calls[2][2][1].endswith('whisper_gpu.py'))
+        self.assertTrue(any(arg.endswith('whisper_gpu.py') for arg in calls[2][2]))
         self.assertIn('--prepare-model', calls[2][2])
         self.assertIn('--no-install', calls[2][2])
         self.assertNotIn('--model', calls[2][2])
@@ -229,7 +270,7 @@ class TranscriptTests(unittest.TestCase):
     def test_two_failed_paths_preserve_final_error_and_safe_caption_reason(self):
         meta = info(language='zh', subtitles={'zh': [track('zh')]})
         denied = (1, '', f'ERROR: HTTP Error 403 https://example.invalid?cookie={COOKIE}')
-        cases = [({**meta, 'formats': [MIXED]}, {}, 'no_audio_only', '没有可用的纯音频流'),
+        cases = [({**meta, 'formats': [MIXED]}, {}, 'no_audio_only', '没有可用的纯音频直连流'),
                  (meta, {'audio': denied}, 'audio_restricted', '无法下载纯音频'),
                  (meta, {'transcription': (1, '', COOKIE)}, 'transcription_failed', '语音识别失败')]
         for info_result, responses, code, audio_reason in cases:

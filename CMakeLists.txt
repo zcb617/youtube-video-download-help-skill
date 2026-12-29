@@ -16,12 +16,8 @@ find_package(Python3 3.10 REQUIRED COMPONENTS Interpreter)
 set(YTD_DEPENDENCIES_MANIFEST "${CMAKE_CURRENT_SOURCE_DIR}/native/dependencies.json" CACHE FILEPATH "Pinned runtime dependencies manifest")
 set(YTD_BUILD_INFO "" CACHE FILEPATH "Optional ytd-build.json produced by tools/release.py metadata")
 set(ytd_layout "${CMAKE_CURRENT_BINARY_DIR}/runtime")
-# Only the CLI and its runtime imports belong in the installed application.
-set(ytd_scripts
-  ytd_cli.py ytd_version.py ytd_deps.py ytd_native_setup.py utils.py
-  download_video.py clip_video.py extract_subtitle_clip.py merge_bilingual_subtitles.py
-  burn_subtitles.py whisper_cache.py whisper_gpu.py)
-list(TRANSFORM ytd_scripts PREPEND "${CMAKE_CURRENT_SOURCE_DIR}/scripts/")
+file(GLOB ytd_scripts CONFIGURE_DEPENDS LIST_DIRECTORIES false
+     "${CMAKE_CURRENT_SOURCE_DIR}/scripts/*.py")
 file(MAKE_DIRECTORY "${ytd_layout}/scripts")
 foreach(script IN LISTS ytd_scripts)
   get_filename_component(name "${script}" NAME)

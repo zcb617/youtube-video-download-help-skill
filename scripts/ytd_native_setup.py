@@ -64,7 +64,7 @@ def path_candidates(name):
 
 def probe_tool(key, path, minimum):
     if not path or not Path(path).is_absolute():
-        return None, False
+        return None, False, False
     name = TOOL_NAMES[key]
     try:
         option = '-version' if key in ('ffmpeg', 'ffprobe') else '--version'
@@ -74,14 +74,14 @@ def probe_tool(key, path, minimum):
         prefix = rf'{name} version\s+' if option == '-version' else ''
         match = re.match(prefix + r'[vn]?(\d{1,8}(?:\.\d{1,8}){0,2})', version)
         if not match:
-            return None, False
+            return version, False, False
         required = tuple(int(part) for part in minimum[key].split('.'))
         found = tuple(int(part) for part in match[1].split('.'))
         if found + (0,) * (len(required) - len(found)) < required:
-            return None, False
-        return version, key == 'ffmpeg' and check_libass_support(str(path))
+            return version, False, False
+        return version, True, key == 'ffmpeg' and check_libass_support(str(path))
     except (OSError, IndexError, subprocess.SubprocessError):
-        return None, False
+        return None, False, False
 
 
 def managed_location(data, artifacts, key):
@@ -92,7 +92,7 @@ def managed_location(data, artifacts, key):
     return root, root / artifact['version'] / entry
 
 
-def choose_tools(config, data, minimum, artifacts, configured=False):
+def choose_tools(config, data, minimum, artifacts, configured=False, diagnosing=False):
     chosen = {}
     report = {}
     for key, name in TOOL_NAMES.items():
@@ -109,17 +109,23 @@ def choose_tools(config, data, minimum, artifacts, configured=False):
                 candidates.append(recorded)
             candidates.append(expected)
         path, version, subs = recorded if configured else None, None, False
+        older = None
         for candidate in dict.fromkeys(candidates):
-            value, filters = probe_tool(key, candidate, minimum)
-            if value:
+            value, compatible, filters = probe_tool(key, candidate, minimum)
+            if compatible:
                 if not version or filters:
                     path, version, subs = candidate, value, filters
                 if key != 'ffmpeg' or filters:
                     path, version, subs = candidate, value, filters
                     chosen[key] = candidate
                     break
-        report[name] = {'available': bool(version), 'version': version,
-                        'hint': '' if version else '运行 ytd setup --yes'}
+            elif diagnosing and key == 'yt_dlp' and value and not older:
+                older = (candidate, value)
+        available = bool(version)
+        if not available and older:
+            path, version = older
+        report[name] = {'available': available, 'version': version,
+                        'hint': '' if available else '运行 ytd setup --yes'}
         if path is not None:
             report[name]['path'] = str(path)
         if key == 'ffmpeg':
@@ -196,12 +202,14 @@ def install_tool(data, minimum, artifacts, key):
         if component == 'ffmpeg':
             entries['ffprobe'] = artifact['ffprobe']
         if component == 'yt_dlp':
+            from ytd_maintenance import MANAGED_MARKER, MARKER_TEXT
             write_executable(payload.open('rb'), tree / artifact['entry'])
+            (tree / MANAGED_MARKER).write_text(MARKER_TEXT, encoding='utf-8')
         else:
             extract_tools(payload, tree, entries.values())
         for item, entry in entries.items():
-            version, subs = probe_tool(item, tree / entry, minimum)
-            if not version or (item == 'ffmpeg' and not subs):
+            _, compatible, subs = probe_tool(item, tree / entry, minimum)
+            if not compatible or (item == 'ffmpeg' and not subs):
                 raise RuntimeError(f'{TOOL_NAMES[item]} 安装后验证失败')
         target = root / artifact['version']
         previous = temp / 'previous'
@@ -320,8 +328,9 @@ def install_libraries(data, wheels, required):
         raise
 
 
-def make_report(model, python, source, tools, libraries, probe_service=False):
-    report = doctor(model, tool_checks=tools, libraries=libraries, probe_service=probe_service)
+def make_report(model, python, source, tools, libraries, diagnosing=False):
+    report = doctor(model, tool_checks=tools, libraries=libraries, probe_service=diagnosing,
+                    report_ytdlp_age=diagnosing)
     version = subprocess.check_output([str(python), *PYTHON_FLAGS, '-c', 'import platform;print(platform.python_version())'],
                                       cwd=Path(__file__).parent, timeout=10, encoding='utf-8').strip()
     report['checks']['python'].update(path=str(python), version=version)
@@ -363,10 +372,21 @@ def manage(config_path, data, source, transaction, args, raw, phase):
     config = read_config(config_path)
     minimum, artifacts, wheels = load_manifest()
     configured = config.get('setup', 'setup_completed', fallback='') == '1'
+    if args.command == 'upgrade-ytdlp':
+        from ytd_maintenance import upgrade_native
+
+        def recorded():
+            state = read_config(config_path)
+            if state.get('setup', 'setup_completed', fallback='') == '1':
+                return state.get('runtime', 'yt_dlp', fallback='')
+            return ''
+
+        return upgrade_native(recorded, data, artifacts['yt_dlp'], yes=args.yes, machine='--json' in raw,
+                              download=download, redirect=HttpsRedirect)
     if args.command == 'doctor':
-        _, tools = choose_tools(config, data, minimum, artifacts, configured=configured)
+        _, tools = choose_tools(config, data, minimum, artifacts, configured=configured, diagnosing=True)
         return make_report(selected_model(args), sys.executable, source or config.get('python', 'source', fallback=''),
-                           tools, library_versions(sys.executable), probe_service=True)
+                           tools, library_versions(sys.executable), diagnosing=True)
     if args.source and not args.model:
         raise ValueError('--source 需要指定 --model')
     if phase == 'finish':

@@ -53,7 +53,7 @@ class WorkspaceDownloadTest(unittest.TestCase):
                 thread.join()
                 self.assertEqual(requests, ['/file.mp4?tag=2'])
 
-    def test_ytdlp_after_move_reports_the_real_file_at_the_stream_limit(self):
+    def test_reports_the_real_file_at_the_stream_limit(self):
         data = b'0123456789abcdef' * 2
         with tempfile.TemporaryDirectory() as tmp:
             root = Path(tmp)
@@ -77,7 +77,7 @@ class WorkspaceDownloadTest(unittest.TestCase):
                 self.fetch(directory, 200, {'Content-Type': 'video/mp4'}, b'x' * 1600, limit=1500)
             self.assertEqual(list(root.iterdir()), [root / '$USER'])
             self.assertEqual(list(directory.parent.parent.iterdir()), [directory.parent])
-            self.assertFalse(list(directory.glob('*.mp4')))
+            self.assertFalse(list(directory.iterdir()))
 
     def test_cancelled_download_leaves_part_only_inside_literal_scratch_directory(self):
         release = threading.Event()
@@ -139,7 +139,7 @@ download('https://video.twimg.com/file.mp4', 1024 * 1024)
                 headers = {'Content-Type': 'video/mp4', 'Content-Length': '32', **encoding}
                 with self.assertRaisesRegex(MediaError, '^incomplete$'):
                     self.fetch(directory, 200, headers, partial)
-                self.assertFalse(list(directory.glob('*.mp4')))
+                self.assertFalse(list(directory.iterdir()))
                 complete = partial.ljust(32, b'\0')
                 result = self.fetch(directory, 200, headers, complete)
                 self.assertEqual(Path(result['video_path']).read_bytes(), complete)

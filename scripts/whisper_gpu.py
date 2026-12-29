@@ -10,6 +10,7 @@
 import os
 import sys
 import argparse
+import csv
 import subprocess
 import json
 from pathlib import Path
@@ -36,23 +37,27 @@ def get_gpu_info() -> List[dict]:
     try:
         # 使用 CSV 格式更可靠
         result = subprocess.run(
-            ['nvidia-smi', '--query-gpu=index,name,memory.total,memory.free', '--format=csv,noheader,nounits'],
+            ['nvidia-smi', '--query-gpu=index,name,memory.total,memory.free,uuid', '--format=csv,noheader,nounits'],
             capture_output=True,
             text=True,
             timeout=10
         )
         if result.returncode == 0:
             gpus = []
-            for line in result.stdout.strip().split('\n'):
-                if line.strip():
-                    parts = line.split(', ')
-                    if len(parts) >= 4:
-                        gpus.append({
-                            'index': int(parts[0]),
-                            'name': parts[1],
-                            'memory_total_mb': int(parts[2]),
-                            'memory_free_mb': int(parts[3])
-                        })
+            for row in csv.reader(result.stdout.splitlines(), skipinitialspace=True):
+                if len(row) < 4:
+                    continue
+                uuid = row[4].strip() if len(row) >= 5 else ''
+                try:
+                    gpus.append({
+                        'index': int(row[0]),
+                        'name': row[1],
+                        'memory_total_mb': int(row[2]),
+                        'memory_free_mb': int(row[3]),
+                        'uuid': uuid if uuid.startswith('GPU-') else None,
+                    })
+                except ValueError:
+                    continue  # 一张卡不提供显存数据时，不影响其他卡。
             return gpus
     except Exception as e:
         print(f"检测 GPU 失败: {e}")
@@ -67,11 +72,26 @@ def select_best_gpu(preferred_gpu: Optional[int] = None, min_memory_mb: int = 40
     - device: 'cuda' 或 'cpu'
     - gpu_index: GPU 索引（-1 表示 CPU）
     """
+    device, index, _ = select_transcription_device(preferred_gpu, min_memory_mb)
+    return device, index
+
+
+def select_transcription_device(preferred_gpu: Optional[int] = None,
+                                min_memory_mb: Optional[int] = None) -> Tuple[str, int, Optional[str]]:
+    """同时返回显卡的唯一编号，避免 CUDA 与 nvidia-smi 的设备排序不同。"""
+    if min_memory_mb is None:
+        try:
+            min_memory_mb = int(os.getenv('WHISPER_MIN_MEMORY', '4096'))
+            if min_memory_mb < 0:
+                raise ValueError
+        except ValueError:
+            raise ValueError('WHISPER_MIN_MEMORY 必须是非负整数（MB）') from None
+    print(f'空闲显存最低要求：{min_memory_mb} MB')
     gpus = get_gpu_info()
 
     if not gpus:
         print("未检测到 GPU，使用 CPU")
-        return 'cpu', -1
+        return 'cpu', -1, None
 
     print(f"检测到 {len(gpus)} 个 GPU:")
     for gpu in gpus:
@@ -93,7 +113,7 @@ def select_best_gpu(preferred_gpu: Optional[int] = None, min_memory_mb: int = 40
 
             if free_mb >= min_memory_mb:
                 print(f"显存充足 (>= {min_memory_mb}MB)，使用 GPU {preferred_gpu}")
-                return 'cuda', preferred_gpu
+                return 'cuda', preferred_gpu, matching_gpu.get('uuid')
             else:
                 print(f"⚠️  GPU {preferred_gpu} 显存不足 ({free_mb}MB < {min_memory_mb}MB)，切换至最优 GPU")
         else:
@@ -106,10 +126,10 @@ def select_best_gpu(preferred_gpu: Optional[int] = None, min_memory_mb: int = 40
 
     if best_free >= min_memory_mb:
         print(f"选择最优 GPU {best_index} ({best_gpu['name']}), 空闲显存: {best_free}MB")
-        return 'cuda', best_index
+        return 'cuda', best_index, best_gpu.get('uuid')
     else:
         print(f"⚠️  所有 GPU 显存都不足 ({best_free}MB < {min_memory_mb}MB)，使用 CPU")
-        return 'cpu', -1
+        return 'cpu', -1, None
 
 
 def check_and_install_whisper() -> bool:
@@ -158,11 +178,24 @@ def normalize_language(language: Optional[str]) -> Optional[str]:
     return language.strip()
 
 
+def vtt_time(seconds: float) -> str:
+    whole, millis = divmod(round(seconds * 1000), 1000)
+    minutes, second = divmod(whole, 60)
+    hour, minute = divmod(minutes, 60)
+    return f'{hour:02d}:{minute:02d}:{second:02d}.{millis:03d}'
+
+
 def transcribe(video_path: str, output_path: str, device: str, gpu_index: int,
                model_size: str = 'large', language: Optional[str] = 'auto',
                transcript_report: Optional[str] = None, *, local_only: bool = False,
-               source: str = 'huggingface', raise_errors: bool = False) -> bool:
+               source: str = 'huggingface', raise_errors: bool = False,
+               gpu_uuid: Optional[str] = None) -> bool:
     """执行转录；机器调用的报告只在完整迭代后生成，不隐式安装组件。"""
+    if gpu_index >= 0:
+        # 仅给 Whisper 暴露实际选中的卡；它在 Whisper 内部的编号是 0。
+        os.environ['CUDA_VISIBLE_DEVICES'] = gpu_uuid or str(gpu_index)
+        print(f"\n使用 GPU {gpu_index}（CUDA_VISIBLE_DEVICES={os.environ['CUDA_VISIBLE_DEVICES']}）")
+
     if not local_only and transcript_report is None and not check_and_install_whisper():
         return False
 
@@ -173,11 +206,6 @@ def transcribe(video_path: str, output_path: str, device: str, gpu_index: int,
             raise
         print("❌ faster_whisper 导入失败")
         return False
-
-    # 设置 GPU 环境变量
-    if gpu_index >= 0:
-        os.environ['CUDA_VISIBLE_DEVICES'] = str(gpu_index)
-        print(f"\n设置 CUDA_VISIBLE_DEVICES={gpu_index}")
 
     print(f"\n加载模型: {model_size}, 设备: {device}")
 
@@ -204,13 +232,7 @@ def transcribe(video_path: str, output_path: str, device: str, gpu_index: int,
         with open(output_path, 'w', encoding='utf-8') as f:
             f.write('WEBVTT\n\n')
             for seg in segments:
-                s_h = int(seg.start // 3600)
-                s_m = int((seg.start % 3600) // 60)
-                s_s = seg.start % 60
-                e_h = int(seg.end // 3600)
-                e_m = int((seg.end % 3600) // 60)
-                e_s = seg.end % 60
-                f.write(f'{s_h:02d}:{s_m:02d}:{s_s:06.3f} --> {e_h:02d}:{e_m:02d}:{e_s:06.3f}\n')
+                f.write(f'{vtt_time(seg.start)} --> {vtt_time(seg.end)}\n')
                 f.write(f'{seg.text.strip()}\n\n')
 
         if transcript_report is not None:
@@ -266,11 +288,23 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('-l', '--language', default=os.getenv('WHISPER_LANGUAGE', 'auto'),
                        help='识别语言 (默认: auto，自动检测；可指定 zh、en 等)')
     parser.add_argument('--min-memory', type=int,
-                       default=int(os.getenv('WHISPER_MIN_MEMORY', '4096')),
-                       help='最小显存要求 MB，不足则切换 GPU (默认: 4096)')
+                       help='最小显存要求 MB；默认读取 WHISPER_MIN_MEMORY，未设置用 4096')
     parser.add_argument('--cpu', action='store_true', help='强制使用 CPU')
     parser.add_argument('--transcript-report', help=argparse.SUPPRESS)
+    parser.add_argument('--audio-only-input', action='store_true', help=argparse.SUPPRESS)
     return parser
+
+
+def is_single_audio(path):
+    import av
+
+    try:
+        # 拒绝播放清单等可再次访问外部文件或网址的输入，只检查本地音频容器。
+        with av.open(path, options={'protocol_whitelist': 'file',
+                                    'format_whitelist': 'matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,ogg,mp3,wav'}) as container:
+            return len(container.streams) == 1 and container.streams[0].type == 'audio'
+    except (ValueError, OSError, av.FFmpegError):
+        return False
 
 
 def main():
@@ -301,6 +335,13 @@ def main():
         print(f"❌ 视频文件不存在: {args.video}")
         sys.exit(1)
 
+    if args.audio_only_input:
+        try:
+            if not is_single_audio(args.video):
+                sys.exit(4)
+        except ImportError:
+            sys.exit(3)
+
     # 确定输出路径
     if args.output:
         output_path = args.output
@@ -313,20 +354,17 @@ def main():
     print(f"🤖 模型: {args.model}")
     language = normalize_language(args.language)
     print(f"🌐 语言: {language or 'auto（自动检测）'}")
-    print(f"💾 最小显存要求: {args.min_memory}MB\n")
 
-    # 选择设备
-    if args.cpu:
-        device, gpu_index = 'cpu', -1
-        print("强制使用 CPU")
-    else:
-        device, gpu_index = select_best_gpu(args.gpu, args.min_memory)
-
-    # 执行转录
     try:
+        if args.cpu:
+            device, gpu_index, gpu_uuid = 'cpu', -1, None
+            print("强制使用 CPU")
+        else:
+            device, gpu_index, gpu_uuid = select_transcription_device(args.gpu, args.min_memory)
         success = transcribe(args.video, output_path, device, gpu_index,
                              args.model, language, transcript_report=args.transcript_report,
-                             local_only=args.local_only, source=args.source, raise_errors=args.no_install)
+                             local_only=args.local_only, source=args.source, raise_errors=args.no_install,
+                             gpu_uuid=gpu_uuid)
     except ImportError as exc:
         print(f'❌ 转写依赖不可用: {exc}', file=sys.stderr)
         sys.exit(3)

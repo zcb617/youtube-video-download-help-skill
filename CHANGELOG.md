@@ -2,6 +2,15 @@
 
 记录面向用户和第三方调用者的改动。版本号和打包方式见 [版本规则](VERSIONING.md)。更早的脚本修复记录见 [FIXES_AND_IMPROVEMENTS.md](FIXES_AND_IMPROVEMENTS.md)。
 
+## 0.2.0
+
+- 新增 `ytd download URL --transcript-only`：优先获取原语言字幕；不可用时只下载原声音频，用本地模型转写。输出 TXT 全文和带时间分段的 JSON，不下载画面。
+- 新增 `ytd download-x`，按工作台的来源、格式和大小限制下载 X 视频直链。普通下载和原工作台接口保持可用。
+- 新增 `subtitle analyze`、`subtitle prepare-translation`、`subtitle bilingual` 和 `summary-template`，用于字幕分析、翻译数据准备、双语字幕和文案模板生成。
+- 转写支持指定显卡、最低空闲显存和识别报告；字幕烧录支持设置字号和底部边距。
+- `doctor` 提醒超过 90 天的 yt-dlp 版本。`upgrade-ytdlp` 可在确认后升级 ytd 自管的下载工具，系统安装的版本仍由原渠道维护。
+- Linux 安装版和解压版自动收集脚本，补齐遗漏的工作台与字幕处理模块。独立验证服务的安装与启动脚本更新至 2.0.2，需 Node.js 22 或更高版本，服务仍独立维护。
+
 ## 0.1.3
 
 - Linux DEB 和解压版新增版本提醒。执行业务命令时，每个本地自然日最多自动查询一次 GitHub，不等待网络，也不自动下载或安装更新。

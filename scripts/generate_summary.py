@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
-生成总结文案
-基于章节信息生成适合社交媒体的文案
+生成总结文案模板
+基于章节信息搭建 Markdown 结构，不生成实际文案
 """
 
 import sys
@@ -15,10 +15,9 @@ def generate_summary(
     output_path: str = None
 ) -> str:
     """
-    生成总结文案
+    生成总结文案模板
 
-    注意：此函数需要在 Claude Code Skill 环境中调用
-    Claude 会自动处理文案生成逻辑
+    调用者可将模板交给作者或 AI 写作助手继续填写。
 
     Args:
         chapter_info: 章节信息，包含：
@@ -29,9 +28,9 @@ def generate_summary(
         output_path: 输出文件路径（可选）
 
     Returns:
-        str: 生成的文案
+        str: 尚未撰写实际文案的 Markdown 模板
     """
-    print(f"\n📝 生成总结文案...")
+    print(f"\n📝 生成总结文案模板...")
     print(f"   章节: {chapter_info.get('title', 'Unknown')}")
 
     # 输出章节信息（供 Claude 分析）
@@ -91,7 +90,7 @@ def generate_summary(
 
 ## 核心观点
 
-[待生成 - Claude 会在 Skill 执行时自动填充]
+[待生成 - 由作者或 AI 根据实际内容填写]
 
 ## 适合平台
 
@@ -124,7 +123,7 @@ def generate_summary(
         with open(output_path, 'w', encoding='utf-8') as f:
             f.write(summary_template)
 
-        print(f"✅ 文案已保存: {output_path}")
+        print(f"✅ 文案模板已保存: {output_path}")
 
     return summary_template
 
@@ -145,7 +144,7 @@ def load_chapter_info(json_path: str) -> Dict:
 
     print(f"📂 加载章节信息: {json_path.name}")
 
-    with open(json_path, 'r', encoding='utf-8') as f:
+    with open(json_path, 'r', encoding='utf-8-sig') as f:
         chapter_info = json.load(f)
 
     return chapter_info
@@ -226,13 +225,11 @@ def main():
         summary = generate_summary(chapter_info, output_file)
 
         print("\n" + "="*60)
-        print("生成的文案预览:")
+        print("文案模板预览:")
         print("="*60)
         print(summary)
 
-        print("\n⚠️  提示：此脚本需要在 Claude Code Skill 中运行")
-        print("   Claude 会自动生成详细的文案内容")
-        print("   当前仅输出模板")
+        print("\n⚠️  提示：当前仅输出模板，实际文案需另行撰写")
 
     except Exception as e:
         print(f"\n❌ 错误: {str(e)}")

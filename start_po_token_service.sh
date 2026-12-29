@@ -42,7 +42,7 @@ print_info "Checking Node.js..."
 if ! command -v node &> /dev/null; then
     print_error "Node.js is not installed!"
     echo ""
-    echo "Please install Node.js 20+ from: https://nodejs.org/"
+    echo "Please install Node.js 22+ from: https://nodejs.org/"
     echo "Or use nvm:"
     echo "  curl -o- https://raw.githubusercontent.com/nvm-sh/nvm/v0.40.4/install.sh | bash"
     echo "  nvm install 24"
@@ -52,9 +52,9 @@ fi
 NODE_VERSION=$(node --version)
 NODE_MAJOR=$(echo "$NODE_VERSION" | cut -d'v' -f2 | cut -d'.' -f1)
 
-if [ "$NODE_MAJOR" -lt 20 ]; then
+if [ "$NODE_MAJOR" -lt 22 ]; then
     print_warning "Node.js version is too old: $NODE_VERSION"
-    print_error "Node.js 20+ is required"
+    print_error "Node.js 22+ is required"
     exit 1
 fi
 
@@ -65,12 +65,12 @@ echo ""
 if [ ! -d "bgutil-ytdlp-pot-provider" ]; then
     print_info "PO Token Provider not found. Cloning now..."
     echo ""
-    git clone --single-branch --branch 1.3.1 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git
+    git clone --single-branch --branch 2.0.2 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git
     if [ $? -ne 0 ]; then
         print_error "Failed to clone PO Token Provider!"
         echo ""
         echo "Please clone manually:"
-        echo "  git clone --single-branch --branch 1.3.1 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git"
+        echo "  git clone --single-branch --branch 2.0.2 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git"
         exit 1
     fi
     print_success "PO Token Provider cloned successfully"
@@ -82,7 +82,7 @@ if [ ! -f "bgutil-ytdlp-pot-provider/server/package.json" ]; then
     echo ""
     echo "Please remove and re-clone:"
     echo "  rm -rf bgutil-ytdlp-pot-provider"
-    echo "  git clone --single-branch --branch 1.3.1 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git"
+    echo "  git clone --single-branch --branch 2.0.2 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git"
     exit 1
 fi
 

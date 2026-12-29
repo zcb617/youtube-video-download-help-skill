@@ -16,6 +16,13 @@ from datetime import datetime
 from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
+if __package__:
+    from .utils import classify_youtube_url, runtime_python_flags, runtime_tool
+    from .whisper_cache import MODEL_SIZES, find_cached_model
+else:
+    from utils import classify_youtube_url, runtime_python_flags, runtime_tool
+    from whisper_cache import MODEL_SIZES, find_cached_model
+
 
 VIDEO_ID = re.compile(r'[A-Za-z0-9_-]{11}')
 CHANNEL_ID = re.compile(r'UC[A-Za-z0-9_-]{22}')
@@ -63,8 +70,8 @@ def pid_alive(pid):
 
 
 @contextmanager
-def task_directory():
-    root = Path(tempfile.gettempdir())
+def task_directory(root=None):
+    root = Path(tempfile.gettempdir()) if root is None else root
     for path in root.glob(f'{TASK_PREFIX}*'):
         match = TASK_NAME.fullmatch(path.name)
         if not match or path.is_symlink() or not path.is_dir():
@@ -167,14 +174,15 @@ def video_details(info, video_id, channel_id, url, observed_ms):
     if info.get('_type', 'video') != 'video' or info.get('extractor_key') != 'Youtube':
         raise TranscriptError('unsupported_video', '目标不是 YouTube 单个普通视频。')
     returned_id, returned_channel = info.get('id'), info.get('channel_id')
-    if (returned_id and returned_id != video_id) or (returned_channel and returned_channel != channel_id):
+    if (returned_id and returned_id != video_id) or (channel_id is not None and returned_channel
+                                                     and returned_channel != channel_id):
         raise TranscriptError('identity_mismatch', '实际视频或所属频道与请求不符。')
     if info.get('live_status') == 'is_upcoming':
         raise TranscriptError('not_published', '该视频尚未发布。')
     if info.get('live_status') in ('is_live', 'was_live', 'post_live') or info.get('media_type') in ('short', 'livestream'):
         raise TranscriptError('unsupported_video', '仅支持普通视频，不支持 Shorts、直播或直播回放。')
-    if (not returned_id or not returned_channel or info.get('live_status') != 'not_live'
-            or info.get('media_type') != 'video'):
+    if (not returned_id or not isinstance(returned_channel, str) or not CHANNEL_ID.fullmatch(returned_channel)
+            or info.get('live_status') != 'not_live' or info.get('media_type') != 'video'):
         raise TranscriptError('video_unconfirmed', '无法确认视频身份或普通视频类型。')
     channel = info.get('channel') or info.get('uploader')
     title = info.get('title')
@@ -190,7 +198,7 @@ def video_details(info, video_id, channel_id, url, observed_ms):
     if (not all(isinstance(s, str) and s.strip() for s in (channel, title))
             or (published_ms is None and published_date is None)):
         raise TranscriptError('video_unconfirmed', '无法确认频道名称、标题或发布时间。')
-    details = {'videoId': video_id, 'channelId': channel_id, 'channelName': channel,
+    details = {'videoId': video_id, 'channelId': returned_channel, 'channelName': channel,
                'title': title, 'url': url, 'observedMs': observed_ms}
     if published_ms is not None:
         details['publishedMs'] = published_ms
@@ -222,12 +230,26 @@ def primary(code):
 def audio_formats(info):
     return [fmt for fmt in info.get('formats') or [] if isinstance(fmt, dict)
             and fmt.get('vcodec') == 'none' and isinstance(fmt.get('acodec'), str)
-            and fmt['acodec'] not in ('', 'none', 'unknown') and fmt.get('url')
-            and not fmt.get('requested_formats')]
+            and fmt['acodec'] not in ('', 'none', 'unknown')]
+
+
+def direct_audio(fmt):
+    # 只传递明确声明为纯音频的直连格式，拒绝可能再解析出画面或组合流的清单。
+    if (fmt.get('requested_formats') or fmt.get('requested_downloads') or fmt.get('fragments')
+            or fmt.get('has_drm') or fmt.get('protocol') not in (None, 'http', 'https')):
+        return False
+    url = fmt.get('url')
+    try:
+        parts = urlsplit(url) if isinstance(url, str) else None
+        return (parts is not None and parts.scheme in ('http', 'https') and bool(parts.hostname)
+                and not parts.path.lower().endswith(('.m3u8', '.mpd')))
+    except ValueError:
+        return False
 
 
 def alternate_audio(fmt):
-    return re.search(r'\b(?:dubbed|descriptive)\b', str(fmt.get('format_note')), re.I) is not None
+    return (re.search(r'\b(?:dubbed|descriptive)\b', str(fmt.get('format_note')), re.I) is not None
+            or str(fmt.get('language')).lower().endswith('-desc'))
 
 
 def marked_original(fmt):
@@ -271,26 +293,34 @@ def select_caption(info, formats, diagnostics):
                 try:
                     if not isinstance(url, str) or not url:
                         raise ValueError('missing caption URL')
-                    query = parse_qs(urlsplit(url).query, keep_blank_values=True)
+                    parsed = urlsplit(url)
+                    if parsed.scheme not in ('http', 'https') or not parsed.hostname:
+                        raise ValueError('invalid caption URL')
+                    query = parse_qs(parsed.query, keep_blank_values=True)
                 except ValueError:
                     issue = SubtitleError('subtitle_unconfirmed', '平台返回的字幕轨道不完整。')
                     continue
                 if 'tlang' in query:  # 即使目标语种相同，也不选机器翻译的轨道。
                     continue
                 code = language_code(query.get('lang', [key.removesuffix('-orig')])[0])
-                if not code:
+                if not code or len(query.get('lang', [])) > 1:
                     issue = SubtitleError('subtitle_language_unconfirmed', '无法确认字幕轨道的语言。')
                     continue
                 tracks[field].append((key, code, entry))
     original, ambiguous = original_language(info, formats, tracks['automatic_captions'])
+    choices = []
+    seen = set()
     for field in CAPTION_FIELDS:
         matching = [item for item in tracks[field] if primary(item[1]) == primary(original)]
-        supported = [item for item in matching if item[2].get('ext') in ('json3', 'vtt')]
-        if supported:
-            _, code, entry = min(supported, key=lambda x: (x[1].lower() != original.lower(),
-                                  not x[0].endswith('-orig'), x[2]['ext'] != 'json3'))
-            return (code, entry, 'manual' if field == 'subtitles' else 'automatic'), original, ambiguous, None
-        if matching:
+        supported = sorted((item for item in matching if item[2].get('ext') in ('json3', 'vtt')),
+                           key=lambda x: (x[1].lower() != original.lower(), not x[0].endswith('-orig'),
+                                          x[2]['ext'] != 'json3'))
+        for _, code, entry in supported:
+            identity = (entry['url'], entry['ext'])
+            if identity not in seen:
+                seen.add(identity)
+                choices.append((code, entry, 'manual' if field == 'subtitles' else 'automatic'))
+        if matching and not supported:
             issue = SubtitleError('subtitle_format_unsupported', '原语言字幕的文件格式无法读取。')
     other = re.sub(r'(?m)^WARNING: (?:Requested format is not available|No video formats found!)[^\n]*$',
                    '', diagnostics)
@@ -300,12 +330,12 @@ def select_caption(info, formats, diagnostics):
         issue = platform_error('subtitle', other)
     elif not original and any(tracks.values()):
         issue = SubtitleError('subtitle_language_unconfirmed', '有字幕，但无法判断哪条与视频原声语言一致。')
-    return None, original, ambiguous, issue
+    return choices, original, ambiguous, issue
 
 
 def media_command(options, template):
-    return ['yt-dlp', '--ignore-config', '--no-cache-dir', '--no-check-formats',
-            '--abort-on-unavailable-fragments', '--socket-timeout', '20', '--retries', '2',
+    return [runtime_tool('YT_DLP', 'yt-dlp'), '--ignore-config', '--no-cache-dir', '--no-check-formats',
+            '--fixup', 'never', '--abort-on-unavailable-fragments', '--socket-timeout', '20', '--retries', '2',
             '--fragment-retries', '2', '-o', template, *options, '--load-info-json', '-']
 
 
@@ -314,20 +344,27 @@ def download_caption(info, entry, options, directory):
     ext = entry['ext']
     data = {'id': info['id'], 'title': 'transcript', 'ext': ext,
             'subtitles': {'original': [entry]}, 'http_headers': info.get('http_headers')}
-    command = media_command(options, 'caption.%(ext)s') + [
-        '--skip-download', '--ignore-no-formats-error', '--write-subs',
-        '--sub-langs', 'original', '--sub-format', ext,
-    ]
-    status, _, diagnostics = run(command, directory, 'subtitle', 120, data=json.dumps(data))
-    path = directory / f'caption.original.{ext}'
-    if (status or not path.is_file() or not path.stat().st_size
-            or re.search(r'^ERROR:|unable to download.*subtitles|incomplete download|skipping fragment', diagnostics, re.I | re.M)):
-        raise platform_error('subtitle', diagnostics)
-    try:
-        body = path.read_text(encoding='utf-8-sig')
-        return parse_json3(body) if ext == 'json3' else parse_vtt(body)
-    except (ValueError, TypeError, OSError):
-        raise SubtitleError('subtitle_incomplete', '字幕为空、损坏或不完整。') from None
+    # 失败的候选可能留下文件，不能被下一次尝试误用。
+    with tempfile.TemporaryDirectory(dir=directory, prefix='caption-') as attempt:
+        path = Path(attempt) / f'caption.original.{ext}'
+        command = media_command(options, f'{path.parent.name}/caption.%(ext)s') + [
+            '--skip-download', '--ignore-no-formats-error', '--write-subs',
+            '--sub-langs', 'original', '--sub-format', ext,
+        ]
+        status, _, diagnostics = run(command, directory, 'subtitle', 120, data=json.dumps(data))
+        if (status or not path.is_file() or not path.stat().st_size
+                or re.search(r'^ERROR:|unable to download.*subtitles|incomplete download|skipping fragment', diagnostics, re.I | re.M)):
+            raise platform_error('subtitle', diagnostics)
+        try:
+            body = path.read_text(encoding='utf-8-sig')
+            result = parse_json3(body) if ext == 'json3' else parse_vtt(body)
+            duration = info.get('duration')
+            if number(duration) and any(value is not None and value > (duration + 2) * 1000
+                                        for seg in result['segments'] for value in (seg['startMs'], seg['endMs'])):
+                raise ValueError('caption falls outside video timeline')
+            return result
+        except (ValueError, TypeError, OSError):
+            raise SubtitleError('subtitle_incomplete', '字幕为空、损坏或不完整。') from None
 
 
 def transcript(segments):
@@ -399,15 +436,16 @@ def parse_vtt(body):
 
 
 def download_audio(info, formats, language, options, directory):
-    if not formats:
-        raise TranscriptError('no_audio_only', '没有可用的纯音频流；不会改下视频或混合流。')
+    if not any(direct_audio(fmt) for fmt in formats):
+        raise TranscriptError('no_audio_only', '没有可用的纯音频直连流；不会改下视频或混合流。')
     alternate_languages = {primary(language_code(fmt.get('language'))) for fmt in formats if alternate_audio(fmt)}
-    formats = [fmt for fmt in formats if not alternate_audio(fmt)
+    formats = [fmt for fmt in formats if direct_audio(fmt) and not alternate_audio(fmt)
                and (language or primary(language_code(fmt.get('language'))) not in alternate_languages)]
     if language:
         matching = [fmt for fmt in formats if primary(language_code(fmt.get('language'))) == primary(language)]
         unlabelled = [fmt for fmt in formats if not fmt.get('language')]
-        formats = matching or [fmt for fmt in unlabelled if marked_original(fmt)] or (
+        confirmed = [fmt for fmt in matching + unlabelled if marked_original(fmt)]
+        formats = confirmed or (matching if primary(language) not in alternate_languages else []) or (
             unlabelled if len(unlabelled) == len(formats) and not alternate_languages else [])
     elif marked := [fmt for fmt in formats if marked_original(fmt)]:
         formats = marked
@@ -425,23 +463,49 @@ def download_audio(info, formats, language, options, directory):
             or paths[0].suffix in ('.part', '.ytdl')
             or re.search(r'^ERROR:|incomplete|skipping fragment', diagnostics, re.I | re.M)):
         raise platform_error('audio', diagnostics)
+    sizes = [fmt.get('filesize') for fmt in formats]
+    # yt-dlp 从候选中挑一个。仅在每个候选都有精确字节数时做额外校验，不用估算值。
+    if all(type(size) is int and size > 0 for size in sizes) and paths[0].stat().st_size not in sizes:
+        raise TranscriptError('audio_incomplete', '纯音频文件大小与平台记录不符，不能交付残缺逐字稿。')
     return paths[0]
 
 
-def recognize(audio, directory, duration):
-    whisper = [sys.executable, str(Path(__file__).resolve().with_name('whisper_gpu.py'))]
-    status, _, stderr = run(whisper + ['--prepare-model', '--no-install'], directory, 'model_preparation', None)
-    if status:
-        if 'faster_whisper 导入失败' in stderr:
-            raise TranscriptError('dependency_unavailable', '本地语音识别组件不可用。')
-        raise TranscriptError('model_preparation_failed', '转写模型准备失败，请检查 WHISPER_MODEL、网络和磁盘空间。')
-
+def recognize(audio, directory, duration, *, local_only=False, model=None, cpu=False, gpu=None, min_memory=None):
+    # sys.executable 就是启动器配置的解释器，保留原来的库隔离策略。
+    whisper = [sys.executable, *runtime_python_flags(), str(Path(__file__).resolve().with_name('whisper_gpu.py'))]
     command = whisper + [audio.name, '--local-only', '-l', 'auto', '-o', 'transcript.vtt',
-                         '--transcript-report', 'report.json']
+                         '--transcript-report', 'report.json', '--audio-only-input']
+    if local_only:
+        try:
+            cached = find_cached_model(model)
+        except (ValueError, RuntimeError):
+            cached = None
+        if not cached:
+            hint = (f'请先运行 ytd setup --model {model} --yes' if model in MODEL_SIZES
+                    else '请检查 --model-path 或 WHISPER_MODEL 指定的本地模型')
+            raise TranscriptError('model_unavailable', f'本地模型缺失或不完整；{hint}。')
+        command.extend(['--model-path', str(cached.path), '--no-install'])
+        if cpu or (gpu is None and os.getenv('WHISPER_FORCE_CPU', '').lower() == 'true'):
+            command.append('--cpu')
+        elif gpu is not None:
+            command.extend(['--gpu', str(gpu)])
+        if min_memory is not None:
+            command.extend(['--min-memory', str(min_memory)])
+    else:
+        # 旧工作台协议不增加参数，保留原来按需下载模型但不安装软件的约定。
+        status, _, stderr = run(whisper + ['--prepare-model', '--no-install'], directory, 'model_preparation', None)
+        if status:
+            if status == 3 or 'faster_whisper 导入失败' in stderr:
+                raise TranscriptError('dependency_unavailable', '本地语音识别组件不可用。')
+            raise TranscriptError('model_preparation_failed', '转写模型准备失败，请检查 WHISPER_MODEL、网络和磁盘空间。')
+
     status, stdout, _ = run(command, directory, 'transcription', 600)
+    if status == 4:
+        raise TranscriptError('audio_incomplete', '下载的文件不是可读取的单轨纯音频。')
     if status:
-        if 'faster_whisper 导入失败' in stdout:
-            raise TranscriptError('dependency_unavailable', '本地语音识别组件不可用。')
+        if status == 3 or 'faster_whisper 导入失败' in stdout:
+            example = model if model in MODEL_SIZES else 'base'
+            raise TranscriptError('dependency_unavailable', f'本地语音识别组件不可用，可用 ytd setup --model {example} --yes 准备。')
         raise TranscriptError('transcription_failed', '本地语音识别失败或中断。')
     try:
         report = json.loads((directory / 'report.json').read_text(encoding='utf-8'))
@@ -453,8 +517,8 @@ def recognize(audio, directory, duration):
     except (ValueError, TypeError, KeyError, OSError):
         raise TranscriptError('transcription_incomplete', '本地转写为空或未完成。') from None
     # YouTube 时长可能按秒取整；允许流末尾小幅对齐差异，不接受缺段音频。
-    if number(duration) and audio_seconds + 2 < duration:
-        raise TranscriptError('audio_incomplete', '纯音频时长明显短于视频，不能交付残缺逐字稿。')
+    if abs(audio_seconds - duration) > min(2, max(1, duration / 100)):
+        raise TranscriptError('audio_incomplete', '纯音频时长与视频时长不一致，不能交付残缺逐字稿。')
     end_ms = max(seg['endMs'] for seg in result['segments'])
     if end_ms > audio_seconds * 1000 + 2000:
         raise TranscriptError('transcription_incomplete', '转写时间超过音频长度，不能交付不完整结果。')
@@ -483,6 +547,30 @@ def handle(request, build_info_command):
     if (not isinstance(video_id, str) or not VIDEO_ID.fullmatch(video_id)
             or not isinstance(channel_id, str) or not CHANNEL_ID.fullmatch(channel_id)):
         raise TranscriptError('invalid_request', '视频 ID 或频道 ID 的格式无效。')
+    return fetch_transcript(video_id, build_info_command, channel_id=channel_id)
+
+
+def video_id_from_url(url):
+    if classify_youtube_url(url) == 'video':
+        parts = urlsplit(url)
+        host = parts.hostname.lower().rstrip('.')
+        short_link = host == 'youtu.be' or host.endswith('.youtu.be')
+        youtube = any(host == domain or host.endswith('.' + domain)
+                      for domain in ('youtube.com', 'youtube-nocookie.com'))
+        if ((short_link or youtube) and parts.username is None and parts.password is None
+                and parts.port in (None, 443 if parts.scheme == 'https' else 80)):
+            path = parts.path.removesuffix('/')
+            if short_link or path.startswith('/embed/'):
+                return path.rsplit('/', 1)[1]
+            if path == '/watch':
+                ids = parse_qs(parts.query, keep_blank_values=True).get('v', [])
+                if len(ids) == 1 and VIDEO_ID.fullmatch(ids[0]):
+                    return ids[0]
+    raise ValueError('--transcript-only 需要单个 YouTube 普通视频网址，不支持 Shorts、直播、频道或播放列表')
+
+
+def fetch_transcript(video_id, build_info_command, *, channel_id=None, local_only=False, model=None, cpu=False, gpu=None, min_memory=None):
+    # 只提交已校验的 ID，忽略列表、起止时间、跟踪参数和用户输入的主机。
     url = f'https://www.youtube.com/watch?v={video_id}'
     with task_directory() as directory:
         info, options, diagnostics, observed = metadata(build_info_command, url, directory)
@@ -490,9 +578,8 @@ def handle(request, build_info_command):
             raise platform_error('metadata', diagnostics)
         details = video_details(info, video_id, channel_id, url, observed)
         formats = audio_formats(info)
-        choice, original, ambiguous, subtitle_issue = select_caption(info, formats, diagnostics)
-        if choice is not None:
-            language, entry, source = choice
+        choices, original, ambiguous, subtitle_issue = select_caption(info, formats, diagnostics)
+        for language, entry, source in choices:
             try:
                 result = download_caption(info, entry, options, directory)
             except SubtitleError as exc:
@@ -502,8 +589,12 @@ def handle(request, build_info_command):
         try:
             if formats and ambiguous:
                 raise TranscriptError('audio_language_unconfirmed', '无法确认哪条纯音频流是视频原声。')
+            duration = info.get('duration')
+            if not number(duration) or not duration:
+                raise TranscriptError('audio_duration_unconfirmed', '无法确认原视频时长，不能校验纯音频是否完整。')
             audio = download_audio(info, formats, original, options, directory)
-            result, language = recognize(audio, directory, info.get('duration'))
+            result, language = recognize(audio, directory, duration, local_only=local_only, model=model, cpu=cpu,
+                                         gpu=gpu, min_memory=min_memory)
             if original and primary(language) != primary(original):
                 raise TranscriptError('transcription_language_mismatch', '转写检测到的语言与已确认的原声不符。')
         except TranscriptError as exc:
@@ -513,7 +604,8 @@ def handle(request, build_info_command):
         return {**details, **result, 'language': language, 'source': 'whisper'}
 
 
-def main(build_info_command):
+@contextmanager
+def cancellation_signals():
     def cancel(*_):
         for signum in signals:
             signal.signal(signum, signal.SIG_IGN)
@@ -524,20 +616,26 @@ def main(build_info_command):
         signals.append(signal.SIGHUP)
     handlers = {signum: signal.signal(signum, cancel) for signum in signals}
     try:
-        try:
-            request = json.load(sys.stdin)
-        except (ValueError, RecursionError):
-            raise TranscriptError('invalid_request', '标准输入必须为一份 JSON。') from None
-        status, result = 0, handle(request, build_info_command)
+        yield
+    finally:
+        for signum, handler in handlers.items():
+            signal.signal(signum, handler)
+
+
+def main(build_info_command):
+    try:
+        with cancellation_signals():
+            try:
+                request = json.load(sys.stdin)
+            except (ValueError, RecursionError):
+                raise TranscriptError('invalid_request', '标准输入必须为一份 JSON。') from None
+            status, result = 0, handle(request, build_info_command)
     except TranscriptError as exc:
         status, result = 1, {'error': exc.code, 'reason': str(exc)}
     except KeyboardInterrupt:
         status, result = 130, {'error': 'cancelled', 'reason': '已取消本次逐字稿任务。'}
     except Exception:
         status, result = 1, {'error': 'transcript_failed', 'reason': '处理逐字稿时发生本地错误。'}
-    finally:
-        for signum, handler in handlers.items():
-            signal.signal(signum, handler)
     # 不截断；转义所有非 ASCII 字符以适应不同系统的管道编码。
     print(json.dumps(result, allow_nan=False))
     return status

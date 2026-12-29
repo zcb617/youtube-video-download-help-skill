@@ -124,14 +124,14 @@ ytd subtitle burn clip.mp4 bilingual.srt -o result.mp4 --json
 
 4. 检测 Node.js（PO Token Provider 必需）
    ```bash
-   node --version  # 需要 v20+
+   node --version  # 需要 v22+
    npm --version
    ```
 
 5. 检测 PO Token Provider（用于绕过 YouTube 验证）
    ```bash
    # 检查 pip 包是否安装
-   python3 -c "import bgutil_ytdlp_pot_provider"
+   python3 -c "from importlib.metadata import version; print(version('bgutil-ytdlp-pot-provider'))"
    
    # 检查服务是否运行
    curl http://127.0.0.1:4416/ping
@@ -154,7 +154,7 @@ ytd subtitle burn clip.mp4 bilingual.srt -o result.mp4 --json
     ```
   - 版本过低: `nvm install 24 && nvm use 24`
 - **PO Token Provider**:
-  - Python 包: `$PYTHON_CMD -m pip install bgutil-ytdlp-pot-provider`
+  - Python 包: `$PYTHON_CMD -m pip install bgutil-ytdlp-pot-provider==2.0.2`
   - 服务未运行: 提示用户启动
     ```bash
     cd bgutil-ytdlp-pot-provider/server && npm ci && npx tsc && node build/main.js
@@ -166,7 +166,7 @@ ytd subtitle burn clip.mp4 bilingual.srt -o result.mp4 --json
 - 标准 Homebrew FFmpeg 不包含 libass，无法烧录字幕
 - ffmpeg-full 路径: `/opt/homebrew/opt/ffmpeg-full/bin/ffmpeg` (Apple Silicon)
 - PO Token Provider 是可选的，但推荐用于绕过 YouTube 验证
-  - PO Token Provider 依赖 Node.js 20+ 运行服务
+  - PO Token Provider 依赖 Node.js 22+ 运行服务
 - Whisper 是可选的，用于处理无字幕视频
 - **Windows 用户**: 执行 Python 脚本前需设置 UTF-8 编码，避免 emoji 导致编码错误
   ```bash
@@ -215,15 +215,12 @@ ytd subtitle burn clip.mp4 bilingual.srt -o result.mp4 --json
 
 **目标**: 使用 Claude AI 分析字幕内容，生成精细章节（2-5 分钟级别）
 
-1. 调用 analyze_subtitles.py 解析 VTT 字幕
+1. 调用统一命令解析 VTT 字幕（旧脚本 `analyze_subtitles.py` 仍可用）：
    ```bash
-   python3 scripts/analyze_subtitles.py <subtitle_path>
+   ytd subtitle analyze "$VTT" --target-duration 180 -o analysis.json --json
    ```
 
-2. 脚本会输出结构化字幕数据：
-   - 完整字幕文本（带时间戳）
-   - 总时长
-   - 字幕条数
+2. 读取 `analysis.json` 中的带时间全文、原始分段、字幕条数和覆盖时长。`estimated_chapters` 是根据时长得出的估算，不是章节主题或边界。
 
 3. **你需要执行 AI 分析**（这是最关键的步骤）：
    - 阅读完整字幕内容
@@ -301,20 +298,16 @@ python3 scripts/clip_video.py <video_path> <start_time> <end_time> <output_path>
 
 #### 5.3 翻译字幕（如果用户选择）
 ```bash
-python3 scripts/translate_subtitles.py <subtitle_path>
+ytd subtitle prepare-translation "$ORIGINAL_SRT" --batch-size 20 -o to-translate.json --json
 ```
-- **批量翻译优化**: 每批 20 条字幕一起翻译（节省 95% API 调用）
-- 翻译策略：
-  - 保持技术术语的准确性
-  - 口语化表达（适合短视频）
-  - 简洁流畅（避免冗长）
-- 输出: `<章节标题>_translated.srt`
+- 命令仅准备待译数据。由你逐批完成实际翻译，保持术语准确、表达自然简洁。
+- 保持每条的 `start`、`end`、`text` 及顺序不变，增加实际 `translation`，把各批合成一个 JSON 数组并保存为 `translated.json`。也可交付逐条对齐的译文 SRT。
 
 #### 5.4 生成双语字幕文件（如果用户选择）
-- 合并英文和中文字幕
-- 格式: SRT 双语（每条字幕包含英文和中文）
-- 样式: 英文在上，中文在下
-- 输出: `<章节标题>_bilingual.srt`
+```bash
+ytd subtitle bilingual translated.json -o "$BILINGUAL_SRT" --json
+```
+- 默认原文在上、译文在下，`--translation-first` 可以调换。若已有两份 SRT，仍可用 `ytd subtitle merge`。
 
 #### 5.5 烧录字幕到视频（如果用户选择）
 ```bash
@@ -330,12 +323,10 @@ python3 scripts/burn_subtitles.py <video_path> <subtitle_path> <output_path>
 
 #### 5.6 生成总结文案（如果用户选择）
 ```bash
-python3 scripts/generate_summary.py <chapter_info>
+ytd summary-template "$CHAPTER_JSON" -o "$DRAFT_MD" --json
 ```
-- 基于章节标题、摘要和关键词
-- 生成适合社交媒体的文案
-- 包含: 标题、核心观点、适合平台（小红书、抖音等）
-- 输出: `<章节标题>_summary.md`
+- 根据单个章节的 JSON（或 `--create` 手填信息）得到 Markdown 模板。
+- 由你根据实际字幕和片段撰写核心观点及各平台正文，不把模板或待填内容交付为成稿。
 
 **进度展示**:
 ```
@@ -500,7 +491,7 @@ python3 scripts/generate_summary.py <chapter_info>
 
 1. **检查 Node.js**
    ```bash
-   node --version  # 需要 v20+
+   node --version  # 需要 v22+
    npm --version
    ```
 
@@ -523,7 +514,7 @@ python3 scripts/generate_summary.py <chapter_info>
 
    如果用户确认：
    ```bash
-   $PYTHON_CMD -m pip install bgutil-ytdlp-pot-provider
+   $PYTHON_CMD -m pip install bgutil-ytdlp-pot-provider==2.0.2
    ```
 
 4. **克隆并启动 PO Token 服务**

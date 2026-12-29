@@ -137,7 +137,8 @@ def get_max_video_height() -> int:
 
 def _append_common_args(command: list, ignore_config: bool = False) -> list:
     if ignore_config:
-        command.append('--ignore-config')
+        # ytd doctor, not a business command, owns the version-age reminder.
+        command.extend(['--ignore-config', '--no-update'])
     proxy = os.getenv('YT_DLP_PROXY', '').strip()
     if proxy:
         command.extend(['--proxy', validate_proxy(proxy)])
@@ -498,7 +499,8 @@ def download_video(url: str, output_dir: str = None,
 def generate_subtitle_with_whisper(video_path: str, output_dir: Path,
                                    language: str = None, *, model: str = None,
                                    cpu: bool = False, local_only: bool = False,
-                                   allow_install: bool = True, source: str = 'huggingface') -> str:
+                                   allow_install: bool = True, source: str = 'huggingface',
+                                   gpu: int = None, min_memory: int = None) -> str:
     """准备和转写使用同一模型；下载模型不计入转写时限。"""
     try:
         whisper_script = Path(__file__).parent / 'whisper_gpu.py'
@@ -531,6 +533,10 @@ def generate_subtitle_with_whisper(video_path: str, output_dir: Path,
         command = whisper + [video_path, '--local-only', '-o', str(output_path)]
         if cpu:
             command.append('--cpu')
+        elif gpu is not None:
+            command.extend(['--gpu', str(gpu)])
+        if min_memory is not None:
+            command.extend(['--min-memory', str(min_memory)])
         if language and re.fullmatch(r'(?:[a-zA-Z]{2,3}|auto)', language.strip()):
             command.extend(['-l', language.strip().lower()])
 
@@ -624,7 +630,6 @@ def main() -> int:
     if args.limit is not None and args.output_dir is not None:
         parser.error('--limit 模式不接受 output_dir')
 
-    warn_if_ytdlp_outdated()
     try:
         if not is_web_url(args.url):
             raise ValueError(f"无效的视频网址: {sanitize_sensitive_text(args.url)}")

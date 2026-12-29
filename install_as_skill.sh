@@ -162,9 +162,9 @@ main() {
     # 安装 Python 包
     print_info "安装 bgutil-ytdlp-pot-provider..."
     if command_exists pip3; then
-        pip3 install -q bgutil-ytdlp-pot-provider 2>/dev/null || print_warning "PO Token Provider 安装失败，将在使用时自动安装"
+        pip3 install -q bgutil-ytdlp-pot-provider==2.0.2 2>/dev/null || print_warning "PO Token Provider 安装失败，将在使用时自动安装"
     else
-        pip install -q bgutil-ytdlp-pot-provider 2>/dev/null || print_warning "PO Token Provider 安装失败，将在使用时自动安装"
+        pip install -q bgutil-ytdlp-pot-provider==2.0.2 2>/dev/null || print_warning "PO Token Provider 安装失败，将在使用时自动安装"
     fi
 
     # 检查 Node.js（PO Token Provider 需要）
@@ -175,18 +175,18 @@ main() {
 
         # 检查版本是否 >= 20
         NODE_MAJOR=$(echo "$NODE_VERSION" | cut -d'v' -f2 | cut -d'.' -f1)
-        if [ "$NODE_MAJOR" -ge 20 ]; then
-            print_success "Node.js 版本符合要求 (>= 20)"
+        if [ "$NODE_MAJOR" -ge 22 ]; then
+            print_success "Node.js 版本符合要求 (>= 22)"
         else
-            print_warning "Node.js 版本过低 ($NODE_VERSION)，建议升级到 20+"
-            print_info "PO Token Provider 需要 Node.js 20 或更高版本"
+            print_warning "Node.js 版本过低 ($NODE_VERSION)，建议升级到 22+"
+            print_info "PO Token Provider 需要 Node.js 22 或更高版本"
         fi
 
         # 提示下载 PO Token Provider 服务
         print_info ""
         print_info "PO Token Provider 服务启动方法："
         print_info "  1. 克隆服务代码:"
-        print_info "     git clone --single-branch --branch 1.3.1 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git"
+        print_info "     git clone --single-branch --branch 2.0.2 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git"
         print_info "  2. 启动服务:"
         print_info "     cd bgutil-ytdlp-pot-provider/server"
         print_info "     npm ci && npx tsc && node build/main.js"

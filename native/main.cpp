@@ -5,6 +5,7 @@
 #include "update.hpp"
 #endif
 #include <algorithm>
+#include <ctime>
 #include <fstream>
 #include <iostream>
 #include <optional>
@@ -283,12 +284,14 @@ Options management_options(const std::string &mode, const Args &args) {
     return options;
 }
 
-std::string probe_tool(const Tool &tool, const fs::path &path, bool need_filter, bool &filter) {
+std::string probe_tool(const Tool &tool, const fs::path &path, bool need_filter, bool &filter,
+                       std::string *reported = nullptr) {
     try {
         if (!path.is_absolute() || !fs::is_regular_file(path)) return {};
         auto result = run(path, {tool.arg}, {}, true);
         if (result.status != 0) return {};
         auto line = trim(split(result.output, '\n')[0]);
+        if (reported) *reported = line;
         auto version = line;
         if (tool.arg == std::string("-version")) {
             const std::string prefix = std::string(tool.name) + " version ";
@@ -306,6 +309,31 @@ std::string probe_tool(const Tool &tool, const fs::path &path, bool need_filter,
     } catch (const std::exception &) { return {}; }
 }
 
+// Keep doctor useful when Python is unavailable. Compare civil dates, not
+// elapsed seconds, so daylight-saving changes do not affect the 90-day limit.
+std::optional<int> downloader_age(const std::string &version) {
+    static const std::regex pattern(R"(([0-9]{4})\.([0-9]{2})\.([0-9]{2}))");
+    std::smatch chunks;
+    if (!std::regex_match(version, chunks, pattern)) return {};
+    auto number = [](int year, int month, int day) -> std::optional<int> {
+        if (year < 1 || month < 1 || month > 12 || day < 1) return {};
+        int months[] = {31, 28, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31};
+        if (!(year % 4) && (year % 100 || !(year % 400))) ++months[1];
+        if (day > months[month - 1]) return {};
+        int prior = year - 1;
+        int days = 365 * prior + prior / 4 - prior / 100 + prior / 400 + day;
+        for (int m = 0; m < month - 1; ++m) days += months[m];
+        return days;
+    };
+    auto release = number(std::stoi(chunks[1]), std::stoi(chunks[2]), std::stoi(chunks[3]));
+    auto now = std::time(nullptr);
+    auto *local = std::localtime(&now);
+    if (!local || !release) return {};
+    auto today = number(local->tm_year + 1900, local->tm_mon + 1, local->tm_mday);
+    if (!today) return {};
+    return *today - *release;
+}
+
 int no_python_report(const std::string &mode, const Options &options, const Ini &config,
                      const fs::path &data_dir, bool configured, bool machine) {
     const std::string hint = "未找到兼容的 Python（需要 " + std::string(generated::python_minimum) + "+）；请运行 ytd setup --yes";
@@ -315,8 +343,21 @@ int no_python_report(const std::string &mode, const Options &options, const Ini 
         if (checks.size() > 1) checks += ',';
         checks += json(name) + ":{\"available\":" + (available ? "true" : "false") +
                   ",\"version\":" + (version.empty() ? "null" : json(version)) + ",\"hint\":" +
-                  json(available ? "" : message) + (path.empty() ? "" : ",\"path\":" + json(path)) + '}';
-        text += name + (available ? ": 可用 " : ": 不可用 ") + (available ? version : message) + '\n';
+                  json(available ? "" : message) + (path.empty() ? "" : ",\"path\":" + json(path));
+        text += name + (available ? ": 可用 " : ": 不可用 ") +
+                (available ? version : (version.empty() ? "" : version + " ") + message) + '\n';
+        if (mode == "doctor" && name == "yt-dlp") {
+            auto age = downloader_age(version);
+            bool old = age && *age > 90;
+            checks += ",\"age_days\":" + (age ? std::to_string(*age) : "null") +
+                      ",\"outdated\":" + (old ? "true" : "false");
+            if (old) {
+                auto warning = "版本已超过 90 天（" + std::to_string(*age) + " 天）；请运行 ytd upgrade-ytdlp 查看维护方式。";
+                checks += ",\"warning\":" + json(warning);
+                text += "  提醒：" + warning + '\n';
+            }
+        }
+        checks += '}';
     };
     auto path = configured ? config.get("runtime", "python") : "";
     add("python", "", false, path.empty() ? hint : "已配置的解释器不可用：" + path, path);
@@ -326,8 +367,9 @@ int no_python_report(const std::string &mode, const Options &options, const Ini 
     for (const auto &tool : tools) {
         bool burn = std::string(tool.name) == "ffmpeg";
         auto stored = configured ? config.get("runtime", tool.key) : "";
-        std::string version;
-        if (configured) version = probe_tool(tool, utf8_path(stored), burn, filter);
+        std::string version, reported;
+        bool show_old = mode == "doctor" && std::string(tool.key) == "yt_dlp";
+        if (configured) version = probe_tool(tool, utf8_path(stored), burn, filter, show_old ? &reported : nullptr);
         else {
             std::vector<fs::path> candidates;
             for (const auto &directory : path_directories()) candidates.push_back(directory / file_name(tool.name));
@@ -337,8 +379,12 @@ int no_python_report(const std::string &mode, const Options &options, const Ini 
             candidates.push_back(root / tool.version / tool.entry);
             for (const auto &candidate : candidates) {
                 bool current_filter = false;
-                auto candidate_version = probe_tool(tool, candidate, burn, current_filter);
-                if (candidate_version.empty()) continue;
+                std::string raw;
+                auto candidate_version = probe_tool(tool, candidate, burn, current_filter, show_old ? &raw : nullptr);
+                if (candidate_version.empty()) {
+                    if (reported.empty() && !raw.empty()) { reported = raw; stored = path_text(candidate); }
+                    continue;
+                }
                 if (burn && !current_filter) { version = candidate_version; stored = path_text(candidate); continue; }
                 version = candidate_version;
                 stored = path_text(candidate);
@@ -346,7 +392,7 @@ int no_python_report(const std::string &mode, const Options &options, const Ini 
                 break;
             }
         }
-        add(tool.name, version, !version.empty(), configured ? "已配置的路径不可用，请运行 ytd setup --yes" : "PATH 和自管目录中没有兼容版本", stored);
+        add(tool.name, version.empty() ? reported : version, !version.empty(), configured ? "已配置的路径不可用，请运行 ytd setup --yes" : "PATH 和自管目录中没有兼容版本", stored);
         if (version.empty() || (burn && !filter)) packages += ',' + json(tool.name);
         if (burn) {
             ffmpeg = !version.empty();
@@ -360,9 +406,10 @@ int no_python_report(const std::string &mode, const Options &options, const Ini 
     auto model = options.model.empty() ? (options.model_path.empty() ? env("WHISPER_MODEL") : options.model_path) : options.model;
     add("model", model.empty() ? "large" : model, false, "解释器可用后检查共享模型缓存");
     if (!options.model.empty()) packages += ",\"faster-whisper\"";
-    std::string data = "{\"checks\":" + checks + "},\"features\":{\"info\":false,\"list\":false,\"download\":false,\"clip\":" +
+    std::string data = "{\"checks\":" + checks + "},\"features\":{\"info\":false,\"list\":false,\"download\":false,\"download-x\":false,\"clip\":" +
                        (ffmpeg ? "true" : "false") + ",\"subtitle extract\":true,\"subtitle merge\":true,\"subtitle burn\":" +
-                       (filter ? "true" : "false") + ",\"transcribe\":false}";
+                       (filter ? "true" : "false") + ",\"transcribe\":false,\"subtitle analyze\":false,"
+                       "\"subtitle prepare-translation\":false,\"subtitle bilingual\":false,\"summary-template\":false}";
     if (mode == "setup") {
         data += ",\"plan\":{\"packages\":" + packages + "],\"model\":" + (options.model.empty() ? "null" : json(options.model));
         if (!options.model.empty()) data += ",\"source\":" + json(options.source.empty() ? "huggingface" : options.source);
@@ -518,6 +565,15 @@ int main_impl(const Args &args) {
         if (!check_environment(config)) {
             if (fallback_help) return help_result(machine, fallback_help);
             return failure(machine, 3, setup_hint);
+        }
+        if (mode == "upgrade-ytdlp") {
+            if (fallback_help) return help_result(machine, fallback_help);
+            auto python = utf8_path(config.get("runtime", "python"));
+            if (!python.is_absolute()) return failure(machine, 1, "配置中的 runtime.python 不是绝对路径");
+            const auto source = config.get("python", "source");
+            Args invocation{path_text(path), path_text(data_path()), source, ""};
+            invocation.insert(invocation.end(), args.begin(), args.end());
+            return run_business(python, python_args(source, path_text(scripts_path() / "ytd_native_setup.py"), invocation), {});
         }
 #ifndef _WIN32
         if (!help && !mode.empty()) check_update(machine);

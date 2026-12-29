@@ -201,8 +201,12 @@ ytd download "$URL" --no-transcribe                # 视频 + 平台已有字幕
 ytd download "$URL" --auto-transcribe              # 缺字幕才按配置检查、下载模型并转写
 ytd download "$URL" --auto-transcribe --model base # 本次指定模型，不改配置
 ytd download "$URL" --auto-transcribe --local-only # 不下载模型，缺少本地模型则报错
+ytd download "$URL" --transcript-only -o ./notes --json # 只要原语言逐字稿，不下载画面
 
-# 以下文件名替换为实际路径。-o 对下载表示目录，对其他命令表示输出文件。
+# X 受限下载：将示例地址替换为实际的 video.twimg.com 视频文件直链
+ytd download-x 'https://video.twimg.com/example.mp4' -o ./downloads --max-bytes 10485760 --json
+
+# 以下文件名替换为实际路径。-o 对下载表示目录，对剪辑、字幕和转写表示输出文件。
 ytd clip input.mp4 --start 60 --end 00:03:00 -o clip.mp4
 ytd subtitle extract input.vtt --start 60 --end 180 -o en.srt
 # 先准备好与 en.srt 逐条对应的译文 zh.srt
@@ -215,11 +219,33 @@ ytd transcribe input.mp4 --model base -o input.vtt
 ```
 
 - `info` 和 `download` 接受 yt-dlp 支持的单视频页面或直链，`list` 仅接受 YouTube 频道或播放列表。统一命令忽略本机 yt-dlp 配置，读取项目 `.env`，已有环境变量优先。
-- `download` 返回 `video_path` 和首选 `subtitle_path`（绝对路径）。三个字幕选项互斥，命令行优先于 `.env` 中的 `AUTO_TRANSCRIBE=true/false`。未配置时默认获取现有字幕、不转写，缺字幕返回 `null`。`--no-subtitles` 不下载字幕、不转写，也不返回之前留下的字幕。
+- 普通视频下载返回 `video_path` 和首选 `subtitle_path`（绝对路径）。`--no-subtitles`、`--no-transcribe`、`--auto-transcribe`、`--transcript-only` 互斥，命令行优先于 `.env` 中的 `AUTO_TRANSCRIBE=true/false`。未配置时默认获取现有字幕、不转写，缺字幕返回 `null`。`--no-subtitles` 不下载字幕、不转写，也不返回之前留下的字幕。
+- `download-x` 是显式的 X 受限下载模式，只接受 `video.twimg.com` 的 HTTPS `.mp4` 或 `.webm` 文件直链，不跟随重定向。默认最多 32 MiB，`--max-bytes` 可调低；不使用代理、登录凭据，不下载字幕也不转写。成功返回 `video_path` 和 `file_size`，不会覆盖已有文件；失败清理临时文件。普通 `download` 和旧工作台调用不受影响。
 - 平台字幕目前只对 YouTube 获取中英文字幕（含平台自动生成的）。`--auto-transcribe` 在找不到字幕时才运行，对其他网站下载的视频也可启用。模型按 `--model` → `WHISPER_MODEL` → `large` 选择；本地缺失时自动下载，除非指定 `--local-only`。已下载的视频不会因转写失败而删除。
+- `--transcript-only` 只支持 YouTube 普通视频。优先取原语言人工字幕，再试原语言自动字幕；两者不可用才下载原声纯音频转写，不下载画面或配音。输出 TXT 全文及包含分段时间、语言、来源、视频信息的 JSON，不覆盖同名成果。转写只用本地模型；如果缺少所需模型，可先用 `ytd setup --model base --yes` 准备，再在逐字稿命令中加 `--model base`。
 - 转写组件缺失时返回退出码 3，不自动安装软件；可用 `ytd setup --model base --yes` 准备。自动转写和单独的 `ytd transcribe` 均支持 `--language zh`、`--cpu`，单独转写始终只用本地模型。想跳过平台字幕、强制重新识别时，先用 `--no-subtitles` 下载，再执行 `ytd transcribe`。
 - 剪辑和字幕提取均接受秒数或 `HH:MM:SS`，支持小数秒。提取时按片段起点重新计时。合并按顺序配对，条数不等时截断至较短一侧并发出警告。请使用新的输出文件名，已有目标文件可能被覆盖。
-- 任何命令都可加 `--json`。标准输出只有一个对象：成功为 `{"ok":true,"data":{...}}`，失败为 `{"ok":false,"error":{"code":"...","message":"..."}}`。日志在标准错误，调用方不要合并两路输出。退出码：`0` 成功、`1` 执行失败、`2` 参数错误、`3` 缺少依赖。`doctor` 成功表示检查完成，按 `data.features` 判断具体功能，`setup` 的自动安装计划见 `data.plan`。
+- 任何命令都可加 `--json`。标准输出只有一个对象：成功为 `{"ok":true,"data":{...}}`，失败为 `{"ok":false,"error":{"code":"...","message":"..."}}`。日志在标准错误，调用方不要合并两路输出。退出码：`0` 成功、`1` 执行失败、`2` 参数错误、`3` 缺少依赖、`130` 逐字稿已取消。`doctor` 成功表示检查完成，按 `data.features` 判断具体功能，`setup` 的自动安装计划见 `data.plan`。
+
+### 字幕分析、翻译准备与文案模板
+
+以下命令只处理本地文件，不会调用翻译或写作服务。
+
+```bash
+ytd subtitle analyze input.vtt --target-duration 180 -o analysis.json
+ytd subtitle prepare-translation original.srt --batch-size 20 -o to-translate.json
+# 由人或 AI 实际翻译，把译文写入 translated.json 后再执行：
+ytd subtitle bilingual translated.json -o bilingual.srt
+ytd summary-template chapter.json -o draft.md
+# 没有章节 JSON 时，也可手填：
+ytd summary-template --create '章节标题' '00:00 - 03:15' '核心摘要' '主题,关键词' -o draft.md
+```
+
+- `analyze` 整理带时间的全文与原始分段，统计字幕条数及覆盖时长。目标章节时长默认 180 秒；章节数只是按时长估算，话题边界由阅读字幕的人或 AI 判断。
+- `prepare-translation` 把原文 SRT 按顺序分批，默认每批 20 条。可用 `--target-language` 记录目标语言（默认中文），不会生成译文。前两条命令不加 `-o` 时也会输出结果。
+- `bilingual` 接收 JSON 数组，每项包含 `start`、`end`（秒）、`text`（原文）和 `translation`（实际译文），沿用条目顺序和时间轴，拒绝空译文或待译占位符。`--translation-first` 把译文放在上面。已有两份 SRT 时仍可用 `subtitle merge`。
+- `summary-template` 读取单个章节对象（如 `title`、`time_range`、`summary`、`keywords` 字符串数组），或用 `--create` 手填。输出 Markdown，默认 `summary.md`。核心观点及各平台文案保留待填位置，不是成稿。
+- 脚本原有入口仍可用。供程序使用的返回字段见 [AI 调用指南](YTD_AI.md)。
 
 ### 构建和验证原生启动器（Linux / Windows x64）
 
@@ -241,6 +267,17 @@ Windows 在 x64 的 Visual Studio 构建环境中执行 `cmake -S . -B build/nat
 - `setup --yes` 只优先复用当前命令搜索路径（`PATH`）中合格的工具。找不到时，优先复用之前已准备的自管组件，再下载缺失项。下载版本、来源和 SHA-256 校验值见 [依赖清单](native/dependencies.json)。基础安装不下载语音组件或模型。Linux 配置默认写到 `~/.config/ytd/config.ini`，Windows 写到 `%APPDATA%\ytd\config.ini`。
 - 原生入口未完成配置时，业务命令直接提示 `ytd setup --yes` 并退出，退出码为 `3`。以后按已记录的路径直接运行，不重新检查或自动补装；可用 `ytd doctor --json` 诊断，或重新运行 `ytd setup --yes` 修复。详细规则见 [打包方案](PACKAGING.md#c-启动入口与-python-分工)。
 - Linux 原生测试通过 CTest 使用临时用户目录、受控的 `PATH` 和本地安装源，不下载模型。另可运行 `python3 -m pytest -q` 和 `python3 tools/release.py check` 验证源码入口和版本规则。
+
+### 单独维护下载工具 yt-dlp
+
+```bash
+ytd doctor                       # 超过 90 天才提醒，不安装、不升级
+ytd upgrade-ytdlp                # 自管版：交互确认后才联网检查并升级
+ytd upgrade-ytdlp --json         # 只显示维护方式，不联网
+```
+
+- `upgrade-ytdlp` 只维护下载工具，与更新 ytd 自身的 `ytd update` 不同。Linux 的 DEB 和解压版完成 `setup` 后，只升级可确认由 ytd 管理的那一份。系统版、自行安装和来源不明的工具都按原安装方式维护；不使用 `sudo`。
+- 无终端交互时，只有显式加 `--yes` 才执行。确认后从官方稳定发布下载、核对校验值和版本，再替换原文件；检查或下载失败时保留旧版本，不改工具路径。
 
 ### 复用已有的语音模型
 

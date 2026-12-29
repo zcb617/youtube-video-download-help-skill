@@ -1,4 +1,5 @@
 import contextlib
+import importlib.util
 import io
 import os
 from pathlib import Path
@@ -6,6 +7,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import wave
 from unittest.mock import Mock, call, patch
 
 
@@ -37,6 +39,18 @@ class WhisperModelTests(unittest.TestCase):
         self.addCleanup(modules.stop)
         for name in ('model.bin', 'config.json', 'tokenizer.json', 'vocabulary.txt'):
             (self.root / name).write_bytes(b'test')
+
+    @unittest.skipUnless(importlib.util.find_spec('av'), '需要本地 PyAV 解码库，不安装新依赖')
+    def test_audio_probe_accepts_local_wave_but_rejects_invalid_media(self):
+        audio = self.root / '生成的静音.wav'
+        with wave.open(str(audio), 'wb') as fixture:
+            fixture.setparams((1, 2, 16000, 0, 'NONE', 'not compressed'))
+            fixture.writeframes(b'\x00\x00' * 1600)
+        self.assertTrue(whisper.is_single_audio(str(audio)))
+        malformed = self.root / 'corrupt.webm'
+        malformed.write_bytes(b'not media')
+        self.assertFalse(whisper.is_single_audio(str(malformed)))
+        self.assertEqual(whisper.vtt_time(59.9999), '00:01:00.000')
 
     def test_cached_model_never_contacts_server(self):
         self.assertEqual(whisper.prepare_model('base'), self.root)

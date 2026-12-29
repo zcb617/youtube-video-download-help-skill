@@ -1,6 +1,7 @@
 """ytd 命令行适配层：校验输入、调用原有脚本、统一输出协议。"""
 import argparse
 import contextlib
+from functools import partial
 import io
 import json
 import math
@@ -10,6 +11,8 @@ import re
 import sys
 
 from utils import classify_youtube_url, time_to_seconds
+from youtube_transcript import TranscriptError, cancellation_signals, fetch_transcript, task_directory, video_id_from_url
+from ytd_content_tools import add_content_commands, display_content
 from ytd_deps import DependencyError, doctor, ffmpeg_path, local_model, setup
 from ytd_version import product_version, version_info
 from whisper_cache import MODEL_SIZES, MODEL_SOURCES
@@ -41,6 +44,23 @@ def timestamp(value):
         if math.isfinite(seconds):
             return seconds
     raise argparse.ArgumentTypeError('请使用非负秒数或 HH:MM:SS')
+
+
+def non_negative_int(value):
+    try:
+        number = int(value)
+        if number >= 0:
+            return number
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError('必须为非负整数')
+
+
+def positive_int(value):
+    number = non_negative_int(value)
+    if number == 0:
+        raise argparse.ArgumentTypeError('必须为正整数')
+    return number
 
 
 def build_parser():
@@ -76,6 +96,13 @@ def build_parser():
     mode.add_argument('--check', action='store_true', help='立即联网检查并刷新缓存，不受每日次数限制，不安装')
     mode.add_argument('--yes', action='store_true', help='有新版时跳过 ytd 的确认直接安装')
 
+    p = command(commands, 'upgrade-ytdlp', '单独升级下载工具 yt-dlp，不更新 ytd',
+                run_upgrade_ytdlp, ['upgrade-ytdlp', 'upgrade-ytdlp --json', 'upgrade-ytdlp --yes'],
+                '仅升级 Linux 打包版中可确认由 ytd 管理的 yt-dlp。需交互确认或加 --yes 才联网。\n'
+                '系统、自行安装或来源不明时只提示按原安装方式维护，不提权。\n'
+                '--json 或非交互调用不询问；未加 --yes 时只显示维护方式。')
+    p.add_argument('--yes', action='store_true', help='确认检查并升级 ytd 自管的 yt-dlp')
+
     def model_option(group, help_text, *flags):
         group.add_argument(*flags, choices=MODEL_SIZES, metavar='MODEL',
                            help=help_text + '\n可选：' + '、'.join(MODEL_SIZES))
@@ -90,8 +117,13 @@ def build_parser():
         model_options(parser)
         parser.add_argument('-l', '--language', metavar='LANG',
                             help='语音语言代码，如 zh、en；auto 自动识别\n默认读取 WHISPER_LANGUAGE，未设置用 auto')
-        parser.add_argument('--cpu', action='store_true',
-                            help='强制使用 CPU，默认自动选择设备\n也可设置 WHISPER_FORCE_CPU=true')
+        device = parser.add_mutually_exclusive_group()
+        device.add_argument('--cpu', action='store_true',
+                            help='强制使用 CPU，与 --gpu 互斥\n未指定设备时也可设置 WHISPER_FORCE_CPU=true')
+        device.add_argument('-g', '--gpu', type=non_negative_int, metavar='N',
+                            help='优先用 nvidia-smi 显示的显卡编号，如 0、1\n不存在或空闲显存不足时选其他显卡，没有合适显卡则用 CPU')
+        parser.add_argument('--min-memory', type=non_negative_int, metavar='MB',
+                            help='允许使用显卡的最低空闲显存（MB）；命令参数优先\n默认读取 WHISPER_MIN_MEMORY，未设置用 4096，CPU 不受影响')
 
     def source_option(parser):
         parser.add_argument('--source', choices=MODEL_SOURCES, metavar='SOURCE',
@@ -114,11 +146,15 @@ def build_parser():
 
     p = command(commands, 'download', '下载视频，可同时获取字幕或将语音转为字幕', remote,
                 [f'download {video} -o ./videos', f'download {video} --no-subtitles',
-                 f'download {video} --auto-transcribe -m base -l en'],
+                 f'download {video} --auto-transcribe -m base -l en',
+                 f'download {video} --transcript-only -o ./notes --json',
+                 f'download {video} --auto-transcribe --gpu 1 --min-memory 3072'],
                 '默认尝试获取 YouTube 的中英文 VTT 字幕，其他网站默认只下载视频。\n'
                 '默认按最高 1080p 选择视频，可用 MAX_VIDEO_HEIGHT 设置高度上限。\n'
-                '三种字幕模式只能选一种。默认不转写，启用转写后才能使用下方的转写选项。\n'
-                '启用方式：加 --auto-transcribe 或设置 AUTO_TRANSCRIBE=true。\n'
+                '四种模式只能选一种。普通下载默认不转写，可加 --auto-transcribe 或设置 AUTO_TRANSCRIBE=true。\n'
+                '只要逐字稿时用 --transcript-only：依次尝试原语言人工字幕、自动字幕、原声音频转写；不下载画面。\n'
+                '逐字稿保存为 TXT 全文及带分段时间和视频信息的 JSON，不覆盖同名文件。\n'
+                '逐字稿转写只用本地模型，缺少模型请先运行 ytd setup --model MODEL --yes；不接受 --language 或 --source。\n'
                 '--source 不能与 --local-only 或 --model-path 同用。')
     video_options(p)
     p.add_argument('-o', '--output', type=Path, default=Path('.'), metavar='DIR', help='保存目录，默认当前目录')
@@ -128,11 +164,22 @@ def build_parser():
     mode.add_argument('--no-transcribe', '--no-auto-transcribe', dest='auto_transcribe',
                       action='store_false', help='尝试获取已有字幕，但不转写')
     mode.add_argument('--no-subtitles', action='store_true', help='只下载视频，不获取或生成字幕')
+    mode.add_argument('--transcript-only', action='store_true', help='只取 YouTube 普通视频的原语言逐字稿，不下载画面')
     p.set_defaults(auto_transcribe=None)
-    options = p.add_argument_group('自动转写选项')
+    options = p.add_argument_group('转写选项（--transcript-only 仅用本地模型并自动识别语言）')
     transcription_options(options)
     options.add_argument('--local-only', action='store_true', help='只用本地模型，缺失时报错，不下载模型')
     source_option(options)
+
+    p = command(commands, 'download-x', '按工作台的限制下载单个 X 视频直链', download_x,
+                ['download-x "https://video.twimg.com/example.mp4" -o ./videos --json'],
+                '只接受 video.twimg.com 的 HTTPS .mp4 或 .webm 文件直链，不接受 X 帖子链接。\n'
+                '最多 32 MiB（33,554,432 字节），不跟随重定向，不使用代理或登录凭据。\n'
+                '不获取字幕、不转写，不覆盖已有文件；普通下载请用 ytd download。')
+    p.add_argument('url', metavar='URL', help='X 视频文件直链，可包含网址查询参数')
+    p.add_argument('-o', '--output', type=Path, default=Path('.'), metavar='DIR', help='保存目录，默认当前目录')
+    p.add_argument('--max-bytes', type=int, metavar='BYTES',
+                   help='可将大小上限调低，单位为字节，范围 1 至 33554432，默认 33554432')
 
     def output(parser, target, *, interval=False):
         required = parser.add_argument_group('必填选项')
@@ -152,11 +199,12 @@ def build_parser():
     output(p, '输出视频文件，建议使用 .mp4', interval=True)
 
     subtitle = commands.add_parser(
-        'subtitle', help='提取、合并或烧录字幕',
-        description='提取、合并或烧录字幕。查看单项用法：ytd subtitle 子命令 --help。',
+        'subtitle', help='分析、提取、准备翻译、合并或烧录字幕',
+        description='分析、提取、准备翻译、合并或烧录字幕。查看单项用法：ytd subtitle 子命令 --help。',
         examples=['subtitle extract input.vtt --start 10 --end 60 -o clip.srt',
                   'subtitle merge clip.srt zh.srt -o both.srt',
-                  'subtitle burn clip.mp4 both.srt -o result.mp4'])
+                  'subtitle burn clip.mp4 both.srt -o result.mp4',
+                  'subtitle analyze input.vtt -o analysis.json'])
     subtitles = subtitle.add_subparsers(dest='action', title='字幕子命令', metavar='ACTION', required=True)
     p = command(subtitles, 'extract', '从 VTT 提取指定时段的字幕并保存为 SRT', extract,
                 ['subtitle extract input.vtt --start 10 --end 60 -o clip.srt'],
@@ -171,23 +219,33 @@ def build_parser():
     p.add_argument('second', type=Path, metavar='TRANSLATION', help='第二份 SRT 文件，提供对应译文')
     output(p, '输出双语 SRT 字幕文件')
     p = command(subtitles, 'burn', '将 SRT 字幕烧录到视频画面中', burn,
-                ['subtitle burn clip.mp4 both.srt -o result.mp4'],
+                ['subtitle burn clip.mp4 both.srt -o result.mp4',
+                 'subtitle burn clip.mp4 both.srt -o result.mp4 --font-size 32 --margin-v 48'],
                 '字幕成为画面的一部分，播放时不能关闭。需 FFmpeg 支持字幕滤镜，可用 ytd doctor 检查。')
     p.add_argument('input', type=Path, metavar='VIDEO', help='本地视频文件，如 clip.mp4')
     p.add_argument('second', type=Path, metavar='SRT', help='与视频时间对应的 SRT 字幕文件')
+    p.add_argument('--font-size', type=positive_int, default=24, metavar='N',
+                   help='字幕字号，必须为正整数，默认 24')
+    p.add_argument('--margin-v', type=non_negative_int, default=30, metavar='N',
+                   help='字幕底部边距，必须为非负整数，默认 30')
     output(p, '输出 MP4 视频文件')
+    add_content_commands(commands, subtitles, command)
 
     p = command(commands, 'transcribe', '把本地音视频中的语音转成 VTT 字幕', transcribe,
-                ['transcribe audio.wav -m base -l zh -o speech.vtt', 'transcribe video.mp4 --model-path ./model --cpu'],
+                ['transcribe audio.wav -m base -l zh -o speech.vtt', 'transcribe video.mp4 --model-path ./model --cpu',
+                 'transcribe audio.wav -m base --gpu 1 --min-memory 3072 --transcript-report report.json'],
                 '只使用本地模型，不自动下载。首次使用可先运行 ytd setup --model base --yes，\n'
                 '然后用 -m base 选择该模型。')
     p.add_argument('input', type=Path, metavar='MEDIA', help='本地音频或视频文件，如 audio.wav 或 video.mp4')
     p.add_argument('-o', '--output', type=Path, metavar='FILE',
                    help='输出 VTT 文件，默认在输入文件旁生成同名 .vtt\n不能覆盖输入文件')
     transcription_options(p)
+    p.add_argument('--transcript-report', type=Path, metavar='FILE',
+                   help='另存 JSON 转写报告：识别语言、音频总时长（秒）\n不能覆盖输入文件或 VTT 文件')
     p = command(commands, 'doctor', '检查运行环境并列出可用命令，不安装依赖',
                 lambda a: doctor(selected_model(a)), ['doctor', 'doctor -m base', 'doctor --model-path ./model --json'],
                 '检查工具、验证服务和本地语音模型。缺少某项不代表所有功能都不可用。\n'
+                'yt-dlp 发布日期超过 90 天时提示维护，不自动升级。\n'
                 '如需补齐依赖，运行 ytd setup 预览安装计划。')
     model_options(p)
     p = command(commands, 'setup', '预览或安装运行所需的组件', run_setup,
@@ -206,6 +264,11 @@ def selected_model(args):
     return args.model or os.getenv('WHISPER_MODEL', 'large')
 
 
+def run_upgrade_ytdlp(_args):
+    from ytd_maintenance import upgrade_source
+    return upgrade_source()
+
+
 def run_setup(args):
     if args.source and not args.model:
         raise ValueError('--source 需要指定 --model')
@@ -213,6 +276,10 @@ def run_setup(args):
 
 
 def validate_download_options(args):
+    if args.transcript_only:
+        if args.language is not None or args.source:
+            raise ValueError('--transcript-only 自动识别原声语言且不下载模型，不能与 --language 或 --source 同用')
+        return  # 不受普通视频下载的 AUTO_TRANSCRIBE 影响。
     if args.no_subtitles:
         args.auto_transcribe = False
     elif args.auto_transcribe is None:
@@ -220,8 +287,8 @@ def validate_download_options(args):
         if value not in ('true', 'false'):
             raise ValueError('AUTO_TRANSCRIBE 必须为 true 或 false')
         args.auto_transcribe = value == 'true'
-    if not args.auto_transcribe and (args.model or args.model_path or args.source or
-                                     args.language is not None or args.cpu or args.local_only):
+    if not args.auto_transcribe and (args.model or args.model_path or args.source or args.language is not None or
+                                     args.cpu or args.gpu is not None or args.min_memory is not None or args.local_only):
         raise ValueError('模型、下载源、语言及转写选项需要启用 --auto-transcribe')
     if args.source and (args.local_only or args.model_path):
         raise ValueError('--source 不能与 --local-only 或 --model-path 一起使用')
@@ -229,9 +296,62 @@ def validate_download_options(args):
         raise ValueError('--language 需要语言代码或 auto')
 
 
+def download_transcript(args, build_info_command, url):
+    video_id = video_id_from_url(url)
+    output = args.output.expanduser().resolve()
+    paths = [output / f'{video_id}_transcript.{ext}' for ext in ('txt', 'json')]
+    try:
+        with cancellation_signals():
+            if output.exists() and not output.is_dir():
+                raise ValueError('-o 必须是保存目录')
+            if any(os.path.lexists(path) for path in paths):
+                raise TranscriptError('output_exists', '保存目录已有同名逐字稿，请改用其他目录。')
+            try:
+                result = fetch_transcript(video_id, build_info_command, local_only=True, cpu=args.cpu,
+                                          model=selected_model(args), gpu=args.gpu, min_memory=args.min_memory)
+            except (TranscriptError, DependencyError):
+                raise
+            except Exception:
+                raise TranscriptError('transcript_failed', '处理逐字稿时发生本地错误。') from None
+            result.update(transcript_path=str(paths[0]), transcript_json_path=str(paths[1]))
+            save_transcript(output, paths, result)
+            return result
+    except KeyboardInterrupt:
+        raise TranscriptError('cancelled', '已取消本次逐字稿任务。') from None
+
+
+def save_transcript(output, paths, result):
+    output.mkdir(parents=True, exist_ok=True)
+    with task_directory(output) as staging:
+        structured = json.dumps(result, ensure_ascii=False, allow_nan=False, indent=2) + '\n'
+        for destination, body in zip(paths, (result['text'], structured)):
+            (staging / destination.name).write_text(body, encoding='utf-8', newline='\n')
+        try:
+            for destination in paths:
+                # 先写完再发布单个文件，另一进程的同名文件也不覆盖。
+                os.link(staging / destination.name, destination)
+        except BaseException:
+            # 只回滚本次创建的链接；不能删除其他调用刚生成的同名成果。
+            for destination in paths:
+                try:
+                    if os.path.samestat((staging / destination.name).stat(), destination.lstat()):
+                        destination.unlink()
+                except FileNotFoundError:
+                    pass
+            raise
+
+
+def force_transcribe_cpu(args):
+    return args.cpu or (args.gpu is None and os.getenv('WHISPER_FORCE_CPU', '').lower() == 'true')
+
+
 def remote(args):
     import download_video as backend
     url = args.url.strip()
+    if args.command == 'download':
+        validate_download_options(args)
+        if args.transcript_only:
+            return download_transcript(args, partial(backend.build_info_command, no_po_token=args.no_po_token), url)
     if args.command == 'list':
         if not backend.is_youtube_url(url) or classify_youtube_url(url) not in ('channel', 'playlist'):
             raise ValueError('list 需要 YouTube 频道或播放列表网址')
@@ -239,8 +359,6 @@ def remote(args):
             raise ValueError('--limit 必须是正整数')
     else:
         backend.require_video_url(url)
-    if args.command == 'download':
-        validate_download_options(args)
     if args.command == 'list':
         return backend.enumerate_videos(url, args.limit, ignore_config=True)
     if args.command == 'info':
@@ -253,7 +371,7 @@ def remote(args):
             model = str(local_model(model))
         path = backend.generate_subtitle_with_whisper(
             video_path, output_dir, model=model, language=args.language,
-            cpu=args.cpu or os.getenv('WHISPER_FORCE_CPU', '').lower() == 'true',
+            cpu=force_transcribe_cpu(args), gpu=args.gpu, min_memory=args.min_memory,
             local_only=bool(args.local_only or args.model_path), allow_install=False,
             source=args.source or 'huggingface',
         )
@@ -264,6 +382,30 @@ def remote(args):
     return backend.download_video(url, args.output.resolve(), no_po_token=args.no_po_token,
                                   ignore_config=True, auto_transcribe=args.auto_transcribe,
                                   download_subtitles=not args.no_subtitles, transcriber=generate)
+
+
+def download_x(args):
+    from x_workspace_download import MAX_BYTES, MediaError, download_to
+
+    limit = MAX_BYTES if args.max_bytes is None else args.max_bytes
+    if not 0 < limit <= MAX_BYTES:
+        raise ValueError(f'--max-bytes 必须是 1 至 {MAX_BYTES} 之间的整数')
+    try:
+        return download_to(args.url, limit, args.output)
+    except MediaError as exc:
+        code = str(exc)
+        if code == 'source':
+            raise ValueError('请传入 video.twimg.com 的 HTTPS .mp4 或 .webm 文件直链') from None
+        message = {
+            'size': 'X 视频超过本次下载的大小上限',
+            'type': 'X 视频文件类型与网址或媒体响应不符',
+            'redirect': 'X 视频直链返回重定向，本命令不会跟随跳转',
+            'blocked': 'X 视频服务器拒绝或限制下载',
+            'incomplete': 'X 视频响应为空或不完整',
+            'timeout': '连接或读取 X 视频时超时',
+            'output': '无法保存 X 视频，请检查输出目录、权限及可用空间',
+        }.get(code, '无法下载 X 视频，请检查直链是否有效')
+        raise RuntimeError(message) from None
 
 
 def clip(args):
@@ -288,28 +430,43 @@ def merge(args):
 
 def burn(args):
     from burn_subtitles import burn_subtitles
-    path = burn_subtitles(args.input, args.second, args.output, ffmpeg_path())
+    path = burn_subtitles(args.input, args.second, args.output, ffmpeg_path(),
+                          font_size=args.font_size, margin_v=args.margin_v)
     return {'video_path': path}
 
 
 def transcribe(args):
     import whisper_gpu
+    report = args.transcript_report.resolve() if args.transcript_report else None
+    if report is not None:
+        if report.is_dir():
+            raise ValueError('--transcript-report 必须是文件路径')
+        for path in (args.input.resolve(), args.output):
+            if (report == path or path in report.parents or report in path.parents or
+                    (report.exists() and path.exists() and report.samefile(path))):
+                raise ValueError('转写报告不能覆盖输入文件或 VTT 文件')
     model = selected_model(args)
     language = args.language or os.getenv('WHISPER_LANGUAGE', 'auto')
     directory = local_model(model)
-    if args.cpu or os.getenv('WHISPER_FORCE_CPU', '').lower() == 'true':
-        device, index = 'cpu', -1
+    if force_transcribe_cpu(args):
+        device, index, uuid = 'cpu', -1, None
     else:
-        device, index = whisper_gpu.select_best_gpu(min_memory_mb=int(os.getenv('WHISPER_MIN_MEMORY', '4096')))
+        device, index, uuid = whisper_gpu.select_transcription_device(args.gpu, args.min_memory)
     args.output.parent.mkdir(parents=True, exist_ok=True)
+    if report is not None:
+        report.parent.mkdir(parents=True, exist_ok=True)
     if not whisper_gpu.transcribe(str(args.input), str(args.output), device, index,
-                                  str(directory), language, local_only=True, raise_errors=True):
+                                  str(directory), language, transcript_report=report, gpu_uuid=uuid,
+                                  local_only=True, raise_errors=True):
         raise RuntimeError('语音转写失败，详见标准错误')
-    return {'subtitle_path': str(args.output), 'model': model, 'device': device}
+    result = {'subtitle_path': str(args.output), 'model': model, 'device': device}
+    if report is not None:
+        result['report_path'] = str(report)
+    return result
 
 
 def execute(args):
-    if args.command in ('version', 'update'):
+    if args.command in ('version', 'update', 'upgrade-ytdlp'):
         return args.handler(args)
     dotenv = Path(__file__).resolve().parents[1] / '.env'
     if os.getenv('PYTHON_DOTENV_DISABLED') != '1' and dotenv.is_file():
@@ -348,6 +505,8 @@ def display(data):
         for name, item in data['checks'].items():
             state = '可用' if item['available'] else '不可用'
             print(f"{name}: {state} {item['version'] or ''} {item['hint']}".rstrip())
+            if item.get('warning'):
+                print(f"  提醒：{item['warning']}")
             if name == 'model' and item.get('path'):
                 print(f"模型来源：{item['source']}，目录：{item['path']}")
         print('可用命令：' + '、'.join(k for k, v in data['features'].items() if v))
@@ -364,12 +523,18 @@ def display(data):
         print(f"共 {data['count']} 条视频")
         for n, entry in enumerate(data['entries'], 1):
             print(f"{n}. {entry['title']}  {entry['url']}")
+    elif 'transcript_path' in data:
+        source = {'manual': '原语言人工字幕', 'automatic': '原语言自动字幕', 'whisper': '纯音频本地转写'}[data['source']]
+        print(f"{data['title']}（{data['channelName']}）\n语言：{data['language']}，来源：{source}")
+        print(f"全文：{data['transcript_path']}\n分段及视频信息：{data['transcript_json_path']}\n\n{data['text']}")
     elif 'video_path' in data or 'subtitle_path' in data:
         if 'video_path' in data:
             print('视频：' + data['video_path'])
         if 'subtitle_path' in data:
             print('字幕：' + (data['subtitle_path'] or '无'))
-    else:
+        if 'report_path' in data:
+            print('转写报告：' + data['report_path'])
+    elif not display_content(data):
         print(data['title'] or data['id'])
         for key, label in [('channel', '频道'), ('duration', '时长（秒）'), ('webpage_url', '网址')]:
             if data.get(key) is not None:
@@ -401,7 +566,10 @@ def main(argv=None):
             display(data)
         return 0
     except Exception as exc:
-        if isinstance(exc, (DependencyError, ImportError)):
+        detail = exc.code if isinstance(exc, TranscriptError) else None
+        if detail == 'cancelled':
+            status, code = 130, 'CANCELLED'
+        elif isinstance(exc, (DependencyError, ImportError)) or detail in ('dependency_unavailable', 'model_unavailable'):
             status, code = 3, 'MISSING_DEPENDENCY'
         elif isinstance(exc, ValueError):
             status, code = 2, 'INVALID_ARGUMENT'
@@ -411,7 +579,10 @@ def main(argv=None):
         if isinstance(exc, ModuleNotFoundError) and exc.name == 'dotenv':
             message = '缺少 python-dotenv，请运行 ytd setup'
         if machine:
-            print(json.dumps({'ok': False, 'error': {'code': code, 'message': message}}, ensure_ascii=False))
+            error = {'code': code, 'message': message}
+            if detail:
+                error['detail'] = detail
+            print(json.dumps({'ok': False, 'error': error}, ensure_ascii=False))
         else:
             print(f'错误：{message}', file=sys.stderr)
         return status

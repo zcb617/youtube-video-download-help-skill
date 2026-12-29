@@ -122,7 +122,7 @@ python3 tools/package_linux.py --tar-revision 1  # TAR.GZ only
 | **Python** | 3.8+ | Script execution | [python.org](https://www.python.org/downloads/) |
 | **yt-dlp** | Latest | YouTube download | `brew install yt-dlp` / `sudo apt install yt-dlp` / `winget install yt-dlp` |
 | **FFmpeg with libass** | Latest | Video processing & subtitle burning | `brew install ffmpeg-full` / `sudo apt install ffmpeg libass-dev` / `winget install ffmpeg` |
-| **Node.js** | 20+ | PO Token generation | [nodejs.org](https://nodejs.org/) or `winget install OpenJS.NodeJS` |
+| **Node.js** | 22+ | PO Token generation | [nodejs.org](https://nodejs.org/) or `winget install OpenJS.NodeJS` |
 
 ### PO Token Provider (Required for YouTube Download)
 
@@ -176,12 +176,12 @@ YouTube now requires a **fresh PO Token** for each playback request. The token m
 
 **Step 1: Install Python package**
 ```bash
-pip install bgutil-ytdlp-pot-provider
+pip install bgutil-ytdlp-pot-provider==2.0.2
 ```
 
 **Step 2: Clone and build the provider service**
 ```bash
-git clone --single-branch --branch 1.3.1 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git
+git clone --single-branch --branch 2.0.2 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git
 cd bgutil-ytdlp-pot-provider/server
 npm ci && npx tsc
 ```
@@ -211,7 +211,7 @@ The `bgutil-ytdlp-pot-provider` is an **open-source project** (GitHub: `Brainici
 **Trade-offs**:
 - ✅ Free and open-source
 - ✅ More reliable than cookies
-- ⚠️ Requires Node.js 20+ and ~500MB disk space for Chromium
+- ⚠️ Requires Node.js 22+ and ~500MB disk space for Chromium
 - ⚠️ Slower initial startup (browser launch time)
 - ⚠️ Ongoing arms race with YouTube's detection systems
 
@@ -553,7 +553,7 @@ Added **PO Token authentication** for YouTube downloads. See [PO Token Provider]
 
 Quick setup:
 ```bash
-pip install bgutil-ytdlp-pot-provider
+pip install bgutil-ytdlp-pot-provider==2.0.2
 # Start the provider service (see detailed instructions above)
 ```
 

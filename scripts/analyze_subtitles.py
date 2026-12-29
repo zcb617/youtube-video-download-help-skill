@@ -7,6 +7,7 @@
 import sys
 import re
 import json
+import math
 from pathlib import Path
 from typing import List, Dict
 
@@ -93,8 +94,8 @@ def parse_vtt(vtt_path: str) -> List[Dict]:
 
             start = time_to_seconds(start_str)
             end = time_to_seconds(end_str)
-            if start > end:
-                raise ValueError(f"Cue ends before it starts: {timestamp_line}")
+            if not (math.isfinite(start) and math.isfinite(end) and 0 <= start <= end):
+                raise ValueError(f"Invalid cue interval: {timestamp_line}")
 
             # 合并文本行
             text = ' '.join(text_lines)
@@ -114,7 +115,7 @@ def parse_vtt(vtt_path: str) -> List[Dict]:
             else:
                 skipped_blocks += 1
 
-        except Exception as e:
+        except (ValueError, IndexError, OverflowError):
             skipped_blocks += 1
             continue
 
@@ -123,7 +124,7 @@ def parse_vtt(vtt_path: str) -> List[Dict]:
         print(f"⚠️  警告: 跳过 {skipped_blocks} 个无法解析或格式异常的字幕块")
 
     if subtitles:
-        total_duration = subtitles[-1]['end']
+        total_duration = max(sub['end'] for sub in subtitles)
         print(f"   总时长: {get_video_duration_display(total_duration)}")
 
     return subtitles
@@ -147,7 +148,9 @@ def prepare_analysis_data(subtitles: List[Dict], target_chapter_duration: int = 
         }
     """
     if not subtitles:
-        raise ValueError("No subtitles to analyze")
+        raise ValueError("VTT 未找到有效字幕")
+    if target_chapter_duration <= 0:
+        raise ValueError("目标章节时长必须大于 0")
 
     print(f"\n📝 准备分析数据...")
 
@@ -160,7 +163,7 @@ def prepare_analysis_data(subtitles: List[Dict], target_chapter_duration: int = 
 
     full_text = '\n'.join(full_text_lines)
 
-    total_duration = subtitles[-1]['end']
+    total_duration = max(sub['end'] for sub in subtitles)
     estimated_chapters = max(1, int(total_duration / target_chapter_duration))
 
     print(f"   总时长: {get_video_duration_display(total_duration)}")

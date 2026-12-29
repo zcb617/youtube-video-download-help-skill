@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 翻译字幕
-批量翻译优化：每批 20 条字幕一起翻译，节省 95% API 调用
+整理待译数据（默认每批 20 条），也可用实际译文生成双语 SRT。
 """
 
 import sys
@@ -9,7 +9,22 @@ import json
 from pathlib import Path
 from typing import List, Dict
 
-from utils import seconds_to_time
+
+def is_pending_translation(text):
+    return (not isinstance(text, str) or not text.strip()
+            or any(line.strip() in {'[待翻译]', '[未翻译]'} for line in text.splitlines()))
+
+
+def srt_milliseconds(seconds):
+    return round(seconds * 1000)
+
+
+def _srt_timestamp(seconds):
+    # 先取整到毫秒再拆分，避免在整分前生成无效的 00:00:60,000。
+    whole, millis = divmod(srt_milliseconds(seconds), 1000)
+    minutes, sec = divmod(whole, 60)
+    hours, minutes = divmod(minutes, 60)
+    return f"{hours:02d}:{minutes:02d}:{sec:02d},{millis:03d}"
 
 
 def translate_subtitles_batch(
@@ -18,10 +33,9 @@ def translate_subtitles_batch(
     target_lang: str = "中文"
 ) -> List[Dict]:
     """
-    批量翻译字幕
+    准备批量翻译数据，不执行翻译。
 
-    注意：此函数需要在 Claude Code Skill 环境中调用
-    Claude 会自动处理翻译逻辑
+    返回值保留旧接口的待译标记，由调用方填入实际译文。
 
     Args:
         subtitles: 字幕列表（每项包含 {start, end, text}）
@@ -29,9 +43,9 @@ def translate_subtitles_batch(
         target_lang: 目标语言
 
     Returns:
-        List[Dict]: 翻译后的字幕列表，每项包含 {start, end, text, translation}
+        List[Dict]: 待译字幕列表，每项包含 start、end、text 和标记为待译的 translation
     """
-    print(f"\n🌐 开始翻译字幕...")
+    print(f"\n🌐 准备待翻译字幕...")
     print(f"   总条数: {len(subtitles)}")
     print(f"   批量大小: {batch_size}")
     print(f"   目标语言: {target_lang}")
@@ -103,12 +117,15 @@ def create_bilingual_subtitles(
     Returns:
         str: 输出文件路径
     """
+    for number, sub in enumerate(subtitles, 1):
+        if is_pending_translation(sub.get('translation')):
+            raise ValueError(f'第 {number} 条字幕缺少实际译文，不能写入双语 SRT')
     output_path = Path(output_path)
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
     print(f"\n📝 生成双语字幕文件...")
     print(f"   输出: {output_path}")
-    print(f"   顺序: {'英文在上，中文在下' if english_first else '中文在上，英文在下'}")
+    print(f"   顺序: {'原文在上，译文在下' if english_first else '译文在上，原文在下'}")
 
     with open(output_path, 'w', encoding='utf-8') as f:
         for i, sub in enumerate(subtitles, 1):
@@ -116,13 +133,13 @@ def create_bilingual_subtitles(
             f.write(f"{i}\n")
 
             # SRT 时间戳
-            start_time = seconds_to_time(sub['start'], include_hours=True, use_comma=True)
-            end_time = seconds_to_time(sub['end'], include_hours=True, use_comma=True)
+            start_time = _srt_timestamp(sub['start'])
+            end_time = _srt_timestamp(sub['end'])
             f.write(f"{start_time} --> {end_time}\n")
 
             # 双语文本
             english = sub['text']
-            chinese = sub.get('translation', '[未翻译]')
+            chinese = sub['translation']
 
             if english_first:
                 f.write(f"{english}\n{chinese}\n")
@@ -190,8 +207,7 @@ def main():
         print("  python translate_subtitles.py subtitle.srt bilingual.srt")
         print("  python translate_subtitles.py subtitle.srt bilingual.srt 30")
         print("\nNote:")
-        print("  此脚本在 Claude Code Skill 中运行时，Claude 会自动处理翻译")
-        print("  独立运行时，会输出待翻译数据供手动处理")
+        print("  脚本只输出待翻译数据。由作者或 AI 完成实际翻译后才能生成双语 SRT。")
         sys.exit(1)
 
     subtitle_file = sys.argv[1]
@@ -216,9 +232,7 @@ def main():
 
         # 创建双语字幕
         # 注意：在实际使用中，Claude 会先完成翻译，然后再调用这个函数
-        print("\n⚠️  提示：此脚本需要在 Claude Code Skill 中运行")
-        print("   Claude 会自动处理翻译逻辑")
-        print("   当前仅输出待翻译数据")
+        print("\n⚠️  提示：当前仅输出待翻译数据，不写入字幕文件。")
 
     except Exception as e:
         print(f"\n❌ 错误: {str(e)}")

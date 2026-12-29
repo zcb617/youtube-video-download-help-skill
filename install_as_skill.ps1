@@ -159,7 +159,7 @@ function Main {
 
     # Install Python package
     Write-Info "Installing bgutil-ytdlp-pot-provider..."
-    & $PythonCmd -m pip install -q bgutil-ytdlp-pot-provider 2>$null
+    & $PythonCmd -m pip install -q bgutil-ytdlp-pot-provider==2.0.2 2>$null
     if ($?) {
         Write-Success "PO Token Provider installed"
     } else {
@@ -172,17 +172,17 @@ function Main {
         $NodeVersion = node --version
         $NodeMajor = [int]($NodeVersion -replace 'v', '').Split('.')[0]
 
-        if ($NodeMajor -ge 20) {
+        if ($NodeMajor -ge 22) {
             Write-Success "Node.js installed: $NodeVersion"
         } else {
-            Write-Warning "Node.js version is too old ($NodeVersion), version 20+ required"
+            Write-Warning "Node.js version is too old ($NodeVersion), version 22+ required"
             Write-Info "Please upgrade Node.js: https://nodejs.org/"
         }
 
         Write-Info ""
         Write-Info "To start PO Token Provider service:"
         Write-Info "  1. Clone service code:"
-        Write-Info '     git clone --single-branch --branch 1.3.1 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git'
+        Write-Info '     git clone --single-branch --branch 2.0.2 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git'
         Write-Info "  2. Start service:"
         Write-Info "     cd bgutil-ytdlp-pot-provider\server"
         Write-Info "     npm ci && npx tsc && node build\main.js"
@@ -262,7 +262,7 @@ function Main {
     
     # Check PO Token Provider (optional)
     Write-Info "Checking bgutil-ytdlp-pot-provider package..."
-    $PoTokenCheck = & $PythonCmd -c "import bgutil_ytdlp_pot_provider; print('OK')" 2>$null
+    $PoTokenCheck = & $PythonCmd -c "from importlib.metadata import version; version('bgutil-ytdlp-pot-provider'); print('OK')" 2>$null
     if ($PoTokenCheck -eq "OK") {
         Write-Success "PO Token Provider package installed"
     } else {
@@ -354,14 +354,14 @@ function Main {
 echo Starting PO Token Provider Service...
 echo.
 echo Prerequisites:
-echo 1. Node.js 20+ must be installed
-echo 2. PO Token Provider must be cloned: git clone --single-branch --branch 1.3.1 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git
+echo 1. Node.js 22+ must be installed
+echo 2. PO Token Provider must be cloned: git clone --single-branch --branch 2.0.2 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git
 echo.
 
 if not exist "bgutil-ytdlp-pot-provider\server\package.json" (
     echo ERROR: PO Token Provider not found!
     echo Please clone it first:
-    echo git clone --single-branch --branch 1.3.1 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git
+    echo git clone --single-branch --branch 2.0.2 https://github.com/Brainicism/bgutil-ytdlp-pot-provider.git
     pause
     exit /b 1
 )

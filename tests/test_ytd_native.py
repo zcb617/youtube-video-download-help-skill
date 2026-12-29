@@ -13,6 +13,7 @@ import tempfile
 import time
 import unittest
 from concurrent.futures import ThreadPoolExecutor
+from datetime import date, timedelta
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -191,6 +192,48 @@ class WhisperModel:
     def system_python(self, bindir):
         (bindir / 'python3').symlink_to(sys.executable)
 
+    def test_maintenance_doctor_uses_recorded_downloader_even_without_python(self):
+        target = self.home / '指定 下载器' / 'yt-dlp'
+        self.config.parent.mkdir(parents=True)
+        for python in (sys.executable, self.home / 'missing-python'):
+            self.config.write_text(f'[setup]\nsetup_completed=1\n[runtime]\npython={python}\nyt_dlp={target}\n',
+                                   encoding='utf-8')
+            for age in (90, 91, 3650):
+                with self.subTest(python=python, age=age):
+                    version = (date.today() - timedelta(days=age)).strftime('%Y.%m.%d')
+                    executable(target, TOOL.replace('2026.12.12', version))
+                    result, _ = self.invoke('doctor')
+                    check = result['checks']['yt-dlp']
+                    self.assertEqual(check['path'], str(target))
+                    self.assertEqual(check['version'], version)
+                    self.assertEqual(check['age_days'], age)
+                    self.assertEqual(check['outdated'], age > 90)
+                    self.assertEqual(check['available'], version >= '2025.11.12')
+
+    def test_maintenance_native_upgrade_preview_and_system_safety(self):
+        self.assertIn('单独升级', self.invoke('upgrade-ytdlp', '--help')[0]['text'])
+        self.invoke('upgrade-ytdlp', '--yes', status=3)
+        self.config.parent.mkdir(parents=True)
+        target = executable(self.data / 'runtime/yt_dlp/fixture/yt-dlp', TOOL)
+        (target.parent / '.ytd-managed').write_text('yt-dlp\n', encoding='utf-8')
+        ini = f'[setup]\nsetup_completed=1\n[runtime]\npython={sys.executable}\nyt_dlp='
+        self.config.write_text(ini + str(target) + '\n', encoding='utf-8')
+        self.env['PATH'] = ''
+        report, _ = self.invoke('upgrade-ytdlp')
+        self.assertEqual(report['source'], 'managed')
+        self.assertFalse(report['confirmed'])
+        self.assertFalse(report['updated'])
+        self.assertEqual(report['path'], str(target))
+        self.assertFalse((self.data / '.setup.lock').exists())
+        self.assertEqual([call['args'] for call in self.calls()], [['--version']])
+        external = executable(self.bin / 'yt-dlp', TOOL)
+        self.config.write_text(ini + str(external) + '\n', encoding='utf-8')
+        report, _ = self.invoke('upgrade-ytdlp', '--yes')
+        self.assertEqual(report['source'], 'system')
+        self.assertFalse(report['updated'])
+        self.assertEqual(external.read_text(encoding='utf-8').split('\n', 1)[1], TOOL)
+        self.assertEqual([call['args'] for call in self.calls()], [['--version']])
+
     def test_unconfigured_gate_only_reads_marker(self):
         self.tools(self.bin)
         spy = self.home / 'python-called'
@@ -201,7 +244,8 @@ class WhisperModel:
             if ini:
                 self.config.parent.mkdir(parents=True, exist_ok=True)
                 self.config.write_text(ini, encoding='utf-8')
-            for command in [('info', VIDEO), ('clip', 'missing.mp4'), ('unknown-business',)]:
+            for command in [('info', VIDEO), ('download', VIDEO, '--transcript-only'),
+                            ('clip', 'missing.mp4'), ('unknown-business',)]:
                 with self.subTest(ini=ini, command=command):
                     message, _ = self.invoke(*command, status=3)
                     self.assertEqual(message, '请先执行 ytd setup --yes')
@@ -334,6 +378,77 @@ class WhisperModel:
         self.env['PATH'] = ''  # Do not reuse the previously saved system interpreter outside PATH.
         self.invoke('setup', '--yes')
         self.assertEqual(self.read_config()['python']['source'], 'managed')
+
+    def test_transcript_uses_saved_interpreter_node_and_downloader_without_path_fallback(self):
+        selected = self.home / '已配置 工具'
+        python = executable(selected / '运行解释器', '''import json, os, sys
+with open(os.environ['YTD_TEST_LOG'], 'a', encoding='utf-8') as log:
+    log.write(json.dumps({'location': sys.argv[0], 'args': sys.argv[1:]}) + '\\n')
+os.execv(sys.executable, [sys.executable, *sys.argv[1:]])
+''')
+        node = executable(selected / '已记录 Node', 'raise SystemExit("元数据命令应只传入本地测试替身的路径")\n')
+        downloader = executable(selected / '已记录 下载器', r'''import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+with open(os.environ['YTD_TEST_LOG'], 'a', encoding='utf-8') as log:
+    log.write(json.dumps({'location': sys.argv[0], 'args': args, 'cwd': os.getcwd()}) + '\n')
+assert '--ignore-config' in args
+if '--simulate' in args:
+    assert args[args.index('--js-runtimes') + 1] == os.environ['EXPECTED_NODE']
+    print(json.dumps({'id': 'Ckt1cj0xjRM', 'channel_id': 'UC' + 'x' * 22, 'duration': 3,
+                     'title': '应用目录样片', 'channel': '样片频道', 'upload_date': '20200102',
+                     'extractor_key': 'Youtube', 'live_status': 'not_live', 'media_type': 'video',
+                     'language': 'zh', 'subtitles': {}, 'automatic_captions': {}, 'formats': [
+                         {'format_id': 'audio', 'url': 'https://example.invalid/audio', 'ext': 'webm',
+                          'format_note': 'Original', 'language': 'zh', 'vcodec': 'none', 'acodec': 'opus'},
+                         {'format_id': 'video', 'url': 'https://example.invalid/never', 'vcodec': 'avc1', 'acodec': 'aac'}]}))
+else:
+    assert args[args.index('--format') + 1] == 'bestaudio[vcodec=none][acodec!=none]'
+    payload = json.load(sys.stdin)
+    assert [f['format_id'] for f in payload['formats']] == ['audio'] and 'webpage_url' not in payload
+    Path('audio.webm').write_bytes(b'fixture audio')
+''')
+        self.env['EXPECTED_NODE'] = 'node:' + str(node)
+        for name in ('yt-dlp', 'python3', 'node', 'ffmpeg', 'ffprobe'):
+            executable(self.bin / name, f'import os\nfrom pathlib import Path\nPath(os.environ["YTD_TEST_LOG"]).write_text("unexpected {name}")\nraise SystemExit(99)\n')
+        model = self.home / 'Model'
+        model.mkdir()
+        for name in ('model.bin', 'config.json', 'tokenizer.json', 'vocabulary.txt'):
+            (model / name).write_text('fixture')
+        libs = self.home / 'fixture libs'
+        libs.mkdir()
+        self.env['PYTHONPATH'] = str(libs)
+        with zipfile.ZipFile(self.dotenv_asset) as fixture:
+            fixture.extractall(libs)
+        (libs / 'av.py').write_text('''from types import SimpleNamespace
+class FFmpegError(Exception): pass
+class open:
+    streams = [SimpleNamespace(type='audio')]
+    def __init__(self, path, **kwargs): pass
+    def __enter__(self): return self
+    def __exit__(self, *args): pass
+''', encoding='utf-8')
+        (libs / 'faster_whisper.py').write_text('''from pathlib import Path
+from types import SimpleNamespace
+class WhisperModel:
+    def __init__(self, model, *, device, local_files_only, compute_type):
+        assert Path(model).name == 'Model' and local_files_only
+    def transcribe(self, path, **kwargs):
+        assert Path(path).read_bytes() == b'fixture audio'
+        return [SimpleNamespace(start=0, end=3, text='配置解释器识别')], SimpleNamespace(duration=3, language='zh')
+''', encoding='utf-8')
+        self.config.parent.mkdir(parents=True)
+        self.config.write_text(f'[setup]\nsetup_completed=1\n[python]\nsource=system\n[runtime]\n'
+                               f'python={python}\nyt_dlp={downloader}\nnode={node}\n', encoding='utf-8')
+        result, _ = self.invoke('download', VIDEO, '--transcript-only', '--model-path', model, '--cpu', '-o', '稿件')
+        self.assertEqual((result['text'], result['source']), ('配置解释器识别', 'whisper'))
+        self.assertEqual(result['channelName'], '样片频道')
+        self.assertEqual(Path(result['transcript_path']).parent, self.cwd / '稿件')
+        calls = self.calls()
+        self.assertEqual([call['location'] for call in calls], [str(python), str(downloader), str(downloader)])
+        self.assertTrue(any(arg.endswith('ytd_cli.py') for arg in calls[0]['args']))
+        self.assertTrue(Path(calls[1]['cwd']).is_relative_to(self.home))
+        self.assertFalse(Path(calls[1]['cwd']).exists())
 
     def test_system_python_reuses_user_libraries_for_setup_doctor_and_business(self):
         self.tools(self.bin)
