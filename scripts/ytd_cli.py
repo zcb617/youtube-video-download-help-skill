@@ -253,7 +253,7 @@ def execute(args):
 def display(data):
     if 'api_version' in data:
         print(f"ytd {data['version']}")
-        for key, label in [('api_version', '接口版本'), ('revision', '打包修订'), ('channel', '发布渠道'),
+        for key, label in [('api_version', '接口版本'), ('revision', '打包修订'),
                            ('platform', '目标系统'), ('arch', '处理器架构'), ('distribution', '分发方式'),
                            ('commit', '代码提交')]:
             value = data[key]

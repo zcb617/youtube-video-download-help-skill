@@ -93,7 +93,7 @@ The PowerShell script will:
 
 ```bash
 sudo apt update
-sudo apt install build-essential cmake python3 git dpkg-dev \
+sudo apt install build-essential cmake python3 dpkg-dev \
   libcurl4-openssl-dev libarchive-dev libssl-dev
 ```
 
@@ -103,9 +103,8 @@ sudo apt install build-essential cmake python3 git dpkg-dev \
 | `cmake`, `python3` | CMake 3.18+ builds the launcher; Python 3.10+ generates resources and runs the packaging script |
 | `libcurl4-openssl-dev`, `libarchive-dev`, `libssl-dev` | Headers and link libraries for downloads, extraction and checksum verification. Runtime libraries alone are insufficient. |
 | `dpkg-dev` | Provides `dpkg-shlibdeps` for DEB dependencies. The system package `dpkg` provides `dpkg-deb`. |
-| `git` | Records the source commit and checks tags and the working tree for releases |
 
-Run from the repository root. Development packages and checksums go to `build/linux-dev/`:
+Run from the repository root. Packages use the version in `VERSION` and require no Git tags. Packages and checksums go to `dist/linux/`, replacing files with the same names:
 
 ```bash
 python3 tools/package_linux.py                   # Both DEB and TAR.GZ

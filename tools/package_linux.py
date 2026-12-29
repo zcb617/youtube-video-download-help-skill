@@ -1,8 +1,7 @@
-"""构建 Linux amd64 安装版和解压版。默认只生成开发试包，不安装、不发布。"""
+"""构建 Linux amd64 安装版和解压版。读取 VERSION，输出到 dist/linux/。"""
 import argparse
 import hashlib
 import json
-import os
 from pathlib import Path
 import platform
 import re
@@ -38,8 +37,8 @@ def deb_dependencies(work):
     if not libraries:
         raise ValueError('无法生成启动器的系统库依赖')
     libraries = re.sub(r'\s*\([^()]*\)', '', libraries)
-    # ffmpeg 包同时提供 ffprobe。兼容性由已有 setup 处理。
-    return f'{libraries}, ca-certificates, python3, python3-dotenv, yt-dlp, ffmpeg, nodejs'
+    # 只声明启动器运行库和 HTTPS 证书，业务组件统一由 setup 管理。
+    return f'{libraries}, ca-certificates'
 
 
 def make_deb(artifact, work, stage, info):
@@ -57,8 +56,11 @@ Homepage: https://github.com/zcb617/youtube-video-download-help-skill
 Installed-Size: {size}
 Depends: {depends}
 Description: Command-line video download, clipping and subtitle tools
- Run ytd setup --yes as the invoking user to save tool paths before first use.
+ After installation, run setup for the user who invoked sudo.
 """, encoding='utf-8')
+    postinst = control.with_name('postinst')
+    postinst.write_bytes((ROOT / 'tools/deb/postinst').read_bytes())
+    postinst.chmod(0o755)
     subprocess.run(['dpkg-deb', '--root-owner-group', '--build', stage, artifact], check=True)
 
 
@@ -88,7 +90,6 @@ def package(work, snapshot):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--release', action='store_true', help='检查标签、工作区和更新记录，禁止覆盖正式包')
     parser.add_argument('--deb-revision', type=int, help='构建 deb，指定独立打包修订号')
     parser.add_argument('--tar-revision', type=int, help='构建 tar.gz，指定独立打包修订号')
     args = parser.parse_args()
@@ -96,16 +97,11 @@ def main():
         parser.error('请在 Linux amd64 构建机上运行')
     targets = {'deb': args.deb_revision, 'tar.gz': args.tar_revision}
     if all(value is None for value in targets.values()):
-        if args.release:
-            parser.error('正式构建必须指定各目标的打包修订号')
         targets = dict.fromkeys(targets, 1)
-    snapshots = [release.write_metadata('linux', 'amd64', kind, revision, development=not args.release)
+    snapshots = [release.write_metadata('linux', 'amd64', kind, revision)
                  for kind, revision in targets.items() if revision is not None]
-    output = ROOT / ('dist/linux' if args.release else 'build/linux-dev')
+    output = ROOT / 'dist' / 'linux'
     output.mkdir(parents=True, exist_ok=True)
-    for snapshot in snapshots:
-        if args.release and (output / snapshot.parent.name).exists():
-            raise FileExistsError(f'禁止覆盖正式包：{snapshot.parent.name}')
     # 每个目标都重新生成原生资源，避免复用另一种包的内嵌版本或残留脚本。
     with tempfile.TemporaryDirectory(dir=output) as temp:
         artifacts = [package(Path(temp) / snapshot.parent.name, snapshot) for snapshot in snapshots]
@@ -114,10 +110,7 @@ def main():
         for artifact in artifacts:
             dest = output / artifact.name
             digest = hashlib.sha256(artifact.read_bytes()).hexdigest()
-            if args.release:
-                os.link(artifact, dest)  # 即使另一个构建抢先完成，也不能覆盖。
-            else:
-                artifact.replace(dest)
+            artifact.replace(dest)
             lines = [line for line in lines if not line.endswith('  ' + dest.name)]
             lines.append(f'{digest}  {dest.name}')
             print(f'{dest} ({dest.stat().st_size} bytes)')

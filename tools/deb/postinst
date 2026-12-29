@@ -1,0 +1,17 @@
+#!/bin/sh
+# dpkg 以 root 运行。只在配置阶段为发起 sudo 的普通用户准备运行环境。
+[ "${1:-}" = configure ] || exit 0
+
+user=${SUDO_USER:-}
+uid=${SUDO_UID:-}
+if [ -n "$user" ] && [ "$uid" != 0 ] && [ -n "$uid" ] &&
+   [ "$(/usr/bin/id -u -- "$user" 2>/dev/null)" = "$uid" ]; then
+    # 使用目标用户的登录环境，而非 root 的 HOME 和 PATH。
+    if /usr/sbin/runuser --login -c 'exec /usr/bin/ytd setup --yes' -- "$user" </dev/null; then
+        exit 0
+    fi
+    echo 'ytd：自动配置失败。' >&2
+fi
+
+echo 'ytd：请以实际使用者身份执行 ytd setup --yes（无需 sudo）。' >&2
+exit 0

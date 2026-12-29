@@ -75,7 +75,7 @@ bash install_as_skill.sh
 
 ```bash
 sudo apt update
-sudo apt install build-essential cmake python3 git dpkg-dev \
+sudo apt install build-essential cmake python3 dpkg-dev \
   libcurl4-openssl-dev libarchive-dev libssl-dev
 ```
 
@@ -85,9 +85,8 @@ sudo apt install build-essential cmake python3 git dpkg-dev \
 | `cmake`、`python3` | CMake 3.18+ 负责构建，Python 3.10+ 生成启动器资源并执行打包脚本 |
 | `libcurl4-openssl-dev`、`libarchive-dev`、`libssl-dev` | 提供下载、解压、校验所需的头文件和链接库。仅安装运行库不够 |
 | `dpkg-dev` | 制作 DEB 时用 `dpkg-shlibdeps` 生成系统库依赖；`dpkg-deb` 由系统的 `dpkg` 提供 |
-| `git` | 读取源码提交号，正式发布时检查标签和工作区 |
 
-在项目根目录执行，开发包及校验文件输出到 `build/linux-dev/`：
+在项目根目录执行，安装包、解压包及校验文件输出到 `dist/linux/`。打包只读取 `VERSION`，不要求 Git 标签。同名文件会被覆盖。
 
 ```bash
 python3 tools/package_linux.py                   # 同时生成 DEB 和 TAR.GZ
@@ -137,9 +136,8 @@ ffmpeg -filters 2>&1 | grep subtitles
 二选一，文件名以实际下载为准：
 
 ```bash
-# DEB：由 APT 安装依赖
+# DEB：APT 只为启动器安装运行库和证书，随后自动以当前用户身份执行 setup --yes
 sudo apt install ./ytd_*.deb
-ytd setup --yes
 
 # 解压版：无需管理员权限，进入解压后的目录执行
 tar -xzf ytd-*-linux-amd64*.tar.gz
@@ -147,11 +145,13 @@ cd ytd-*-linux-amd64*/
 ./ytd setup --yes
 ```
 
-两种包共用当前用户的配置。已配置可直接调用，解压版用 `./ytd`。本地构建见 [Linux 编译与打包依赖](#linux-编译与打包依赖amd64)。
+若直接用 root 安装、其他用户要使用或自动配置失败，请以实际使用者身份运行 `ytd setup --yes`，不要加 `sudo`。
 
-### 统一命令 ytd（Linux 开发版）
+两种包都由 `ytd setup --yes` 复用或补装 Python、python-dotenv、yt-dlp、FFmpeg（含 FFprobe）和 Node.js，共用当前用户的配置。已配置可直接调用，解压版用 `./ytd`。本地构建见 [Linux 编译与打包依赖](#linux-编译与打包依赖amd64)。
 
-维护和打包前请先阅读 [跨平台版本规则与发布流程](VERSIONING.md)。功能变更见 [更新记录](CHANGELOG.md)，各平台交付计划见 [CLI 路线图](CLI_ROADMAP.md)。
+### 统一命令 ytd（Linux 源码运行）
+
+版本号和包名见 [跨平台版本与打包](VERSIONING.md)。功能变更见 [更新记录](CHANGELOG.md)，各平台交付计划见 [CLI 路线图](CLI_ROADMAP.md)。
 
 在源码目录直接运行 `./ytd --help`。要从任意目录调用，可以给当前用户创建一个指向源码的链接，不需要管理员权限：
 

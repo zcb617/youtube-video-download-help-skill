@@ -1,6 +1,6 @@
 # ytd 更新记录
 
-记录面向用户和第三方调用者的改动。版本选择、发布条目格式和流程见 [版本规则](VERSIONING.md)。更早的脚本修复记录见 [FIXES_AND_IMPROVEMENTS.md](FIXES_AND_IMPROVEMENTS.md)。
+记录面向用户和第三方调用者的改动。版本号和打包方式见 [版本规则](VERSIONING.md)。更早的脚本修复记录见 [FIXES_AND_IMPROVEMENTS.md](FIXES_AND_IMPROVEMENTS.md)。
 
 ## 未发布
 
@@ -8,4 +8,4 @@
 - 增加统一的 ytd 命令行入口，支持视频查询、列表、下载、剪辑、字幕处理、转写、环境检查和按需准备依赖。
 - 下载时可选择不获取字幕、只获取已有字幕、缺字幕时转写，并可指定模型、语言和是否只用本地模型。
 - 使用根目录 VERSION 统一 CLI 与 Python 包版本。增加 `ytd version --json`，提供接口版本、目标平台、打包修订和代码提交信息；保留原有简短版本查询格式。
-- 增加开发和发布前版本检查、跨平台打包信息生成工具，尚未发布各平台安装包。
+- Linux 安装版和解压版共用 `VERSION` 的三段数字版本。打包不再区分发布渠道，`ytd version --json` 不再返回 `channel` 和 `development`。

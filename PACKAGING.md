@@ -1,16 +1,16 @@
 # ytd 第二阶段打包方案与验收标准
 
-**状态：Linux 安装版和便携版已支持本地构建，Windows 待实施。** 进度和实施顺序见 [CLI 路线图](CLI_ROADMAP.md)。本文件规定交付内容和验收方法；版本、修订号、文件名和发布条件统一以 [VERSIONING.md](VERSIONING.md) 为准。
+**状态：Linux 安装版和便携版已支持本地构建，Windows 待实施。** 进度和实施顺序见 [CLI 路线图](CLI_ROADMAP.md)。本文件规定交付内容和验收方法；版本、修订号和文件名统一以 [VERSIONING.md](VERSIONING.md) 为准。
 
 ## 1. 首批交付范围
 
 **首要原则：安装包体积最小化。凡是能在安装时取得的组件，一律不随包分发，Python 也不例外。** 不打入离线安装文件、依赖缓存或模型。能复用的兼容组件不重复下载，非基础功能用到时再准备。用户不需要手动安装 Python、运行 pip 或逐个配置工具。
 
-首批仅面向 Linux、Windows 的 `amd64` 架构。安装版在安装过程中准备基础依赖。**业务入口只读用户配置，只有 `setup_completed=1` 才放行，否则直接提示 `ytd setup --yes` 并退出。无论标记为何值，业务入口都不检查依赖。**
+首批仅面向 Linux、Windows 的 `amd64` 架构。Linux 安装版由 APT 准备启动器运行库和证书。**业务入口只读用户配置，只有 `setup_completed=1` 才放行，否则直接提示 `ytd setup --yes` 并退出。无论标记为何值，业务入口都不检查依赖。**
 
 | 交付物 | 用户操作 | 升级和卸载 |
 | --- | --- | --- |
-| Linux 安装版 `.deb` | `sudo apt install ./文件名.deb` 由 APT 安装依赖。当前用户未配置时运行 `ytd setup --yes` | 用 `apt` 安装新版、`sudo apt remove ytd` 卸载 |
+| Linux 安装版 `.deb` | `sudo apt install ./文件名.deb` 由 APT 安装启动器运行库和证书。安装完成后自动以发起 sudo 的用户身份执行 `ytd setup --yes` | 用 `apt` 安装新版、`sudo apt remove ytd` 卸载 |
 | Linux 便携版 `.tar.gz` | 解压后直接运行 `./ytd <业务命令>`，未配置时提示 `./ytd setup --yes`，无需管理员权限 | 解压到新目录，验证后切换；删除旧程序目录即可 |
 | Windows 安装版 `*-setup.exe` | 安装向导支持选择目录和配置命令搜索路径（`PATH`），经确认后自动准备基础依赖，新终端可运行 `ytd` | 支持覆盖升级、从系统设置卸载；只移除安装器自己添加的路径 |
 | Windows 便携版 `.zip` | 解压后直接运行 `.\ytd.exe <业务命令>`，未配置时提示 `.\ytd.exe setup --yes`，也可由工作台调用 | 与 Linux 便携版相同；不修改系统或用户 `PATH`，不写安装注册信息 |
@@ -26,14 +26,14 @@ macOS、ARM64 和 Homebrew 延后，保留已有版本规则。自动构建发�
 | 分类 | 内容 | 何时取得 |
 | --- | --- | --- |
 | 随包 | ytd 自身代码、必要的启动或安装入口、依赖声明、版本和许可信息 | 只放无法延后获取的文件；每个额外随包组件须说明原因和体积 |
-| Python 运行环境 | 系统 Python 或独立运行环境 | `.deb` 由系统提供，Windows 安装版由向导准备，便携版按下方规则处理 |
-| 基础依赖 | 业务所需的第三方 Python 库（如 `python-dotenv`）、yt-dlp、兼容的 JavaScript 运行环境、FFmpeg、FFprobe | 不随包。安装版在安装过程中准备；便携版复用已有组件，用户可独立运行 `ytd setup --yes` 补齐缺失项 |
+| Python 运行环境 | 系统 Python 或独立运行环境 | 由 `setup` 优先复用系统 Python，缺少可用解释器时下载独立 Python |
+| 基础依赖 | 业务所需的第三方 Python 库（如 `python-dotenv`）、yt-dlp、兼容的 JavaScript 运行环境、FFmpeg、FFprobe | 不随包。由 `setup` 复用或补齐；DEB 和 Windows 安装版自动调用，便携版由用户运行 `ytd setup --yes` |
 | 可选组件 | faster-whisper、魔搭下载组件、验证服务、显卡加速组件 | 不随包，不在基础安装时下载；仅在选择对应功能并确认后准备 |
 | 模型权重 | 语音识别模型 | 不随包，不在基础安装时下载；按第 3 节复用公共缓存 |
 
 ### 各种包如何启动安装
 
-- **Linux 安装版**：`.deb` 不内置 Python、第三方库或外部工具。`Depends` 只列包名，不加版本条件。由 APT 安装，能装上即通过，不检查发行版或工具版本，不运行安装脚本或代用户执行 `setup`。运行环境的兼容性由独立的 `setup` 处理。
+- **Linux 安装版**：`.deb` 不内置 Python、第三方库或外部工具。`Depends` 只列 C++ 启动器链接的系统库和 `ca-certificates`，不加版本条件。APT 不检查发行版或工具版本。安装或升级到 `configure` 步骤时，[安装后脚本](tools/deb/postinst) 以发起 sudo 的普通用户身份自动执行 `/usr/bin/ytd setup --yes`，由它复用或补装 Python、`python-dotenv`、yt-dlp、FFmpeg（含 FFprobe）和 Node.js。无法确定普通用户或配置失败时只提示用户自行执行 `ytd setup --yes`，不在 root 账户下配置，不影响 DEB 安装结果。
 - **Windows 安装版**：安装向导本身不依赖 Python。经确认后以运行用户身份调用同一个 `ytd setup --yes`，不另写一套组件查找和安装逻辑。向导可将 ytd 自身的目录加入用户 `PATH`，不把 Python 和第三方工具目录加进去。
 - **两种便携版**：轻量入口不依赖 Python。未配置时直接提示执行 `setup --yes`，不查找 Python；已配置时直接启动既定运行环境。即使没有 Python，也必须能独立执行 `setup --yes`。
 
@@ -64,7 +64,7 @@ C++ 不维护业务命令和参数清单。新增 Python 业务命令不需要�
    | Node.js | `node` | `node.exe` | `--version` 与下载组件要求匹配 |
 
 2. **准备 Python**：系统命中时复用，记为 `system`。未命中时由 C++ 按依赖清单选取对应平台和架构的独立 Python，下载、校验、解压到当前用户数据目录下的 `runtime/python/`，验证后记为 `managed`。重复执行时可直接验证上次安装记录中由 ytd 自己管理的文件并复用；这是已知安装记录，不是扩大系统搜索范围。不沿用已经不在 `PATH` 中的旧 `system` 路径。
-3. **确定业务解释器**：DEB 已由 `apt` 配齐的系统环境直接使用。需要单独安装 Python 库时，用选中的解释器在用户数据目录创建或复用 `venv/`，以该环境的 Python 执行 `-m pip`，不调用裸 `pip`，不修改系统 Python。`runtime.python` 始终记录**最终运行 CLI 的解释器**，不得把隔离环境的启动路径解析回基础解释器。
+3. **确定业务解释器**：系统 Python 已具备所需库时直接使用。需要单独安装 Python 库时，用选中的解释器在用户数据目录创建或复用 `venv/`，以该环境的 Python 执行 `-m pip`，不调用裸 `pip`，不修改系统 Python。`runtime.python` 始终记录**最终运行 CLI 的解释器**，不得把隔离环境的启动路径解析回基础解释器。
 4. **准备其余组件**：用 `runtime.python` 调用 Python 安装逻辑。外部工具按步骤 1 查找；系统未提供时复用 ytd 自己已安装的兼容组件或下载安装缺失项。分别记录最终选择的绝对路径。可选组件只有显式选择才准备。`ytd setup` 不带 `--yes` 时只列计划，即使缺 Python 也不下载、不创建环境、不写配置。
 5. **保存结果**：安装、验证均成功后才一次写入路径与完成标记。再次执行 `setup --yes` 可以更新已失效的路径，不要求先清除标记。
 
@@ -153,18 +153,17 @@ Linux 尊重用户设置的配置、数据和缓存根目录。升级保留配�
 
 ## 4. 构建与发布边界
 
-Linux amd64 构建需要 CMake 3.18+、C++17、Python 3.10+ 和 libcurl、libarchive、OpenSSL 开发文件；制作 DEB 还需 `dpkg-dev`。执行 `python3 tools/package_linux.py`，两个开发包及 `SHA256SUMS` 输出到 `build/linux-dev/`。单独构建可指定 `--deb-revision 1` 或 `--tar-revision 1`。正式构建参见 [版本规范](VERSIONING.md)。
+Linux amd64 构建需要 CMake 3.18+、C++17、Python 3.10+ 和 libcurl、libarchive、OpenSSL 开发文件；制作 DEB 还需 `dpkg-dev`。执行 `python3 tools/package_linux.py`，两个包及 `SHA256SUMS` 输出到 `dist/linux/`。单独构建可指定 `--deb-revision 1` 或 `--tar-revision 1`。同名文件会被覆盖。
 
 - **实施前置项**：当前 [发布工具](tools/release.py) 的 Windows 分发方式只支持 ZIP。步骤 2.1 需同时更新版本规范、工具和测试，新增安装版映射（预期文件名示例 `ytd-1.2.3-r1-windows-amd64-setup.exe`）。安装版与 ZIP 共用产品版本、接口版本和 Windows 数字版本转换规则，但独立计打包修订号。
-- **开发验证**：使用单独的测试目录和非发布产物，不为试打包伪造标签、跳过发布检查或覆盖正式产物。
-- **正式构建**：按版本规范执行 `check --release` 和 `metadata`，读取每种交付物自己的 `ytd-build.json`，将其放在打包后的 `ytd_version.py` 同级。包名和系统版本由发布工具生成。提供四个包、随包依赖清单、许可文件、`SHA256SUMS` 和验收记录。
+- **打包信息**：各平台共用 `VERSION`，自动生成各自的 `ytd-build.json` 并放在包内 `ytd_version.py` 同级。打包不要求 Git 标签、干净工作区或更新日志。
 
 ## 5. 交付验收
 
 以下为待执行的验收项，不代表已通过。每种包单独记录系统版本、架构、打包修订号、依赖版本、实测结果和限制。
 
 - [ ] 检查四种包的实际文件，记录包体积、补齐基础依赖的额外下载量和安装后占用，三者分开统计。确认没有夹带第三方业务依赖的离线安装文件、转写组件或模型。
-- [ ] 检查 `.deb` 文件列表和依赖声明，确认不含第三方运行环境。依赖只写包名，`apt install` 能安装即通过。用户配置独立验证。
+- [ ] 检查 `.deb` 文件列表和依赖声明，确认不含第三方运行环境。依赖只写包名，`apt install` 能安装即通过。另验自动 `setup` 使用普通用户身份，失败时提示重试且不影响 DEB 安装结果。
 - [ ] 用受控的 `PATH` 验证：有多个版本时选首个兼容版本；只有 `PATH` 外存在 Python、FFmpeg 等工具时判定系统未提供，不搜索其他位置。分别验证 `system`、`managed` 的基础路径和最终业务路径；重复执行不重新下载已准备的兼容组件。
 - [ ] 配置成功后更换 `PATH` 顺序，验证仍由记录的 `runtime.python` 启动，原始参数、工作目录、输出和退出码不变，父进程环境不变。删除已记录的解释器后直接返回启动错误，不回退到另一份 Python。模拟安装失败，确认原配置完整保留。
 - [ ] 分别模拟配置文件不存在、属性缺失、值为 `0` 和无效值。即便已装齐依赖，每个业务命令也只提示 `ytd setup --yes` 并退出；依赖预检次数和业务函数调用次数均为 **0**。验证退出码和 JSON。
@@ -172,7 +171,7 @@ Linux amd64 构建需要 CMake 3.18+、C++17、Python 3.10+ 和 libcurl、libarc
 - [ ] 验证无标记时仍可使用帮助、版本、`doctor` 和 `setup`。预览、诊断、取消或失败不改变原标记；依赖已齐全时 `setup --yes` 也能成功写入 `1`。
 - [ ] Windows 安装版在未预装 Python 的机器上由向导完成准备。两种便携版在未预装 Python 的机器上验证启动入口可查看并执行准备计划。验证下载中断可重试，重复执行不重复下载，基础安装不拉取可选组件。
 - [ ] 在没有开发环境的干净系统上安装或解压，从项目目录外启动。覆盖中文及带空格的目录，移动便携目录后仍可运行。Linux 便携版至少实测一种非 Debian 系发行版，注明最低系统库要求；Windows 两种包在 Windows 虚拟机分别验证。
-- [ ] 比对 `--version`、`version --json`、快照、文件名及系统包信息或 EXE 属性。验证预发布版到正式版、旧版到新版及同产品版本打包修订升级。
+- [ ] 比对 `--version`、`version --json`、快照、文件名及系统包信息或 EXE 属性。验证旧版到新版及同产品版本打包修订升级。
 - [ ] 验证查询、列表、基础下载、剪辑、字幕提取、合并和烧录。由工作台或测试程序检查成功、参数错误、依赖缺失和执行失败时的 JSON 与退出码。
 - [ ] 准备好转写组件后，分别只预置 Hugging Face、只预置魔搭、两边都有、第一份不完整和自定义缓存目录。断网检查 `doctor --json` 的 `checks.model` 来源和路径，并实际转写；不得复制权重或重复下载。
 - [ ] 两边都缺失时，验证只用本地模型会报错且不下载；确认下载后，验证所选平台的标准缓存可由另一种交付物直接复用。已有字幕时不触发自动转写。

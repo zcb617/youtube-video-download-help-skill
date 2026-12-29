@@ -1,4 +1,4 @@
-"""检查版本规则，并在独立的临时仓库模拟发布，不修改项目版本或标签。"""
+"""检查版本规则，在临时目录生成打包信息，不修改项目版本。"""
 import json
 import os
 from pathlib import Path
@@ -27,6 +27,8 @@ class VersionTests(unittest.TestCase):
             self.assertEqual(invoke('--version'), 'ytd ' + version)
             self.assertEqual(json.loads(invoke('--version', '--json'))['data'], {'text': 'ytd ' + version})
             self.assertIn('ytd ' + version, invoke('version'))
+            self.assertNotIn('发布渠道', invoke('version'))
+            self.assertNotIn('channel', versions.version_info())
             self.assertEqual(json.loads(invoke('--json', 'version')), {'ok': True, 'data': versions.version_info()})
 
     def test_platform_names_and_missing_git(self):
@@ -42,8 +44,8 @@ class VersionTests(unittest.TestCase):
             self.assertEqual(info['api_version'], 1)
 
     def test_format_and_bump(self):
-        for version in ['1.2', 'v1.2.3', '01.2.3', '1.2.3-dev', '1.2.3+build', '1.2.3-rc.01',
-                        '1.2.3-rc.0', '1.2.3-beta.100', '65536.1.0', '1.2.3\n', '1.2.3 ']:
+        for version in ['1.2', 'v1.2.3', '01.2.3', '1.2.3-dev', '1.2.3+build', '1.2.3-rc.1',
+                        '1.2.3-alpha.1', '1.2.3-beta.1', '65536.1.0', '1.2.3\n', '1.2.3 ']:
             with self.subTest(version=version), self.assertRaises(ValueError):
                 versions.parse_version(version)
         self.assertEqual(bump('1.2.3', 'patch'), '1.2.4')
@@ -54,30 +56,19 @@ class VersionTests(unittest.TestCase):
 
     def test_packaging(self):
         def info(system, distribution, revision=1):
-            return package_info('1.2.3-rc.2', system, 'arm64', distribution, revision, 'abc')
-        self.assertEqual(info('linux', 'deb', 3)['filename'], 'ytd_1.2.3~rc.2-3_arm64.deb')
-        self.assertEqual(info('linux', 'tar.gz')['filename'], 'ytd-1.2.3-rc.2-r1-linux-arm64.tar.gz')
-        self.assertEqual(info('windows', 'zip')['filename'], 'ytd-1.2.3-rc.2-r1-windows-arm64.zip')
-        self.assertEqual(info('macos', 'tar.gz')['filename'], 'ytd-1.2.3-rc.2-r1-macos-arm64.tar.gz')
+            return package_info('1.2.3', system, 'arm64', distribution, revision, 'abc')
+        self.assertEqual(info('linux', 'deb', 3)['filename'], 'ytd_1.2.3-3_arm64.deb')
+        self.assertEqual(info('linux', 'tar.gz')['filename'], 'ytd-1.2.3-r1-linux-arm64.tar.gz')
+        self.assertEqual(info('windows', 'zip')['filename'], 'ytd-1.2.3-r1-windows-arm64.zip')
+        self.assertEqual(info('macos', 'tar.gz')['filename'], 'ytd-1.2.3-r1-macos-arm64.tar.gz')
         self.assertEqual(info('macos', 'homebrew', 2)['homebrew_revision'], 1)
         for args in [('macos', 'deb'), ('windows', 'zip', 100), ('linux', 'deb', 0)]:
             with self.assertRaises(ValueError):
                 info(*args)
 
-    def test_linux_development_packages_are_distinct(self):
-        for kind, filename in [('deb', 'ytd_1.2.3-2~dev_amd64.deb'),
-                               ('tar.gz', 'ytd-1.2.3-r2-linux-amd64-dev.tar.gz')]:
-            args = ('1.2.3', 'linux', 'amd64', kind, 2, 'abc')
-            dev = package_info(*args, development=True)
-            self.assertTrue(dev['development'])
-            self.assertEqual(dev['filename'], filename)
-            self.assertNotIn('development', package_info(*args))
-            self.assertNotEqual(dev['filename'], package_info(*args)['filename'])
-
     def test_windows_and_debian_upgrade_order(self):
         previous = None
-        for value in ('1.2.3-alpha.1', '1.2.3-alpha.99', '1.2.3-beta.1', '1.2.3-beta.99',
-                      '1.2.3-rc.1', '1.2.3-rc.99', '1.2.3', '1.2.4-alpha.1'):
+        for value in ('1.2.3', '1.2.4', '1.10.0', '2.0.0'):
             for revision in (1, 99):
                 win = package_info(value, 'windows', 'amd64', 'zip', revision, 'abc')['windows_file_version']
                 deb = package_info(value, 'linux', 'amd64', 'deb', revision, 'abc')['deb_version']
@@ -91,8 +82,7 @@ class VersionTests(unittest.TestCase):
                 previous = numbers, deb
 
 
-@unittest.skipUnless(shutil.which('git'), '发布检查需要 Git')
-class ReleaseTests(unittest.TestCase):
+class MetadataTests(unittest.TestCase):
     def setUp(self):
         temp = tempfile.TemporaryDirectory()
         self.addCleanup(temp.cleanup)
@@ -101,49 +91,42 @@ class ReleaseTests(unittest.TestCase):
         (self.root / 'tools').mkdir()
         for name in ('ytd', '.gitignore', 'tools/release.py'):
             shutil.copy(ROOT / name, self.root / name)
-        (self.root / 'VERSION').write_text('1.2.3-beta.1\n', encoding='utf-8')
-        (self.root / 'CHANGELOG.md').write_text('## [1.2.3-beta.1] - 2026-01-01\n', encoding='utf-8')
-        self.git('init', '-q')
-        self.git('add', '.')
-        self.git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', '-c', 'commit.gpgsign=false',
-                 'commit', '-qm', 'test')
+        (self.root / 'VERSION').write_text('1.2.3\n', encoding='utf-8')
 
-    def git(self, *args):
-        subprocess.run(['git', *args], cwd=self.root, check=True)
+    def release(self, *args):
+        return subprocess.check_output([sys.executable, 'tools/release.py', *args], cwd=self.root,
+                                       env=dict(os.environ, PYTHONUTF8='1'), encoding='utf-8').strip()
 
-    def release(self, *args, success=True):
-        result = subprocess.run([sys.executable, 'tools/release.py', *args], cwd=self.root,
-                                env=dict(os.environ, PYTHONUTF8='1'), capture_output=True, encoding='utf-8')
-        self.assertEqual(result.returncode == 0, success, result.stderr + result.stdout)
-        return result.stdout.strip() if success else result.stderr
-
-    def test_checks_and_bump_are_local(self):
-        self.release('check')
-        self.assertIn('标签', self.release('check', '--release', success=False))
-        self.git('tag', 'v1.2.2')
-        self.assertIn('不一致', self.release('check', success=False))
-        self.release('bump', 'minor')
-        self.assertEqual(self.release('version'), '1.3.0')
-        self.assertEqual(subprocess.check_output(['git', 'diff', '--name-only'], cwd=self.root).strip(), b'VERSION')
-
-    def test_missing_changelog_entry_blocks_release(self):
-        (self.root / 'CHANGELOG.md').write_text('## 未发布\n', encoding='utf-8')
-        self.git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', '-c', 'commit.gpgsign=false',
-                 'commit', '-qam', 'no release entry')
-        self.git('tag', 'v1.2.3-beta.1')
-        self.assertIn('CHANGELOG.md', self.release('check', '--release', success=False))
-
-    def test_release_snapshot_works_without_git_or_version_file(self):
-        self.git('tag', 'v1.2.3-beta.1')
-        self.release('check', '--release')
+    def metadata(self):
         path = self.release('metadata', '--platform', 'windows', '--arch', 'amd64',
                             '--distribution', 'zip', '--revision', '2')
-        info = json.loads(Path(path).read_text(encoding='utf-8'))
-        self.assertEqual(info['windows_file_version'], '1.2.3.10102')
-        self.assertEqual(info['commit'], subprocess.check_output(['git', 'rev-parse', 'HEAD'],
-                                                               cwd=self.root, text=True).strip())
-        (self.root / 'CHANGELOG.md').unlink()
-        self.assertIn('工作区', self.release('check', '--release', success=False))
+        return Path(path)
+
+    @unittest.skipUnless(shutil.which('git'), '需要 Git 模拟已有标签和未提交的改动')
+    def test_git_state_does_not_control_packaging(self):
+        def git(*args):
+            subprocess.run(['git', *args], cwd=self.root, check=True)
+
+        git('init', '-q')
+        git('add', '.')
+        git('-c', 'user.name=Test', '-c', 'user.email=test@example.org', '-c', 'commit.gpgsign=false',
+            'commit', '-qm', 'test')
+        path = self.metadata()
+        git('tag', 'v1.2.3')
+        self.release('bump', 'minor')
+        self.release('check')
+        updated = self.metadata()
+        self.assertNotEqual(updated, path)
+        self.assertEqual(updated.parent.name, 'ytd-1.3.0-r2-windows-amd64.zip')
+        self.assertEqual(subprocess.check_output(['git', 'diff', '--name-only'], cwd=self.root).strip(), b'VERSION')
+
+    def test_snapshot_without_git_or_changelog(self):
+        path = self.metadata()
+        info = json.loads(path.read_text(encoding='utf-8'))
+        self.assertEqual(info['windows_file_version'], '1.2.3.2')
+        self.assertNotIn('channel', info)
+        self.assertNotIn('development', info)
+        self.assertIsNone(info['commit'])
         (self.root / 'VERSION').unlink()
         shutil.copy(path, self.root / 'scripts')
         env = dict(os.environ, PATH='')
@@ -151,4 +134,4 @@ class ReleaseTests(unittest.TestCase):
                                          env=env, text=True)
         self.assertEqual(json.loads(result)['data'], info)
         brief = subprocess.check_output([sys.executable, 'ytd', '--version'], cwd=self.root, env=env, text=True)
-        self.assertEqual(brief.strip(), 'ytd 1.2.3-beta.1')
+        self.assertEqual(brief.strip(), 'ytd 1.2.3')
