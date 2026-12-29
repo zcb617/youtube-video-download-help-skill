@@ -116,6 +116,16 @@ python3 scripts/download_video.py "<视频网址>" [输出目录]
 
 脚本每次下载一个视频；YouTube 频道或播放列表仍使用 `--limit` 枚举。X 长文网址本身能否解析取决于 `yt-dlp`，如果不能解析，需要提供长文中实际的视频地址。
 
+### 转写模型准备
+
+需要本地转写时，脚本先检查 `.env` 中 `WHISPER_MODEL` 指定的模型（默认 `large`）。缺少必要文件时自动下载，准备成功后才开始计算 600 秒转写时限。已有可用字幕时跳过这一步。
+
+也可以提前准备模型：
+
+```bash
+python3 scripts/whisper_gpu.py --prepare-model
+```
+
 ### 在 Claude Code 中使用
 
 只需告诉 Claude 剪辑一个 YouTube 视频：

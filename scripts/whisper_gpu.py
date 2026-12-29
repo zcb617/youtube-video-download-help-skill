@@ -146,6 +146,40 @@ def check_and_install_whisper() -> bool:
             return False
 
 
+def model_files_ready(directory: Path, model_size: str) -> bool:
+    """首次下载中断也会留下缓存目录，不能只检查目录是否存在。"""
+    def present(name):
+        path = directory / name
+        return path.is_file() and path.stat().st_size > 0
+
+    required = ['model.bin', 'config.json', 'tokenizer.json']
+    if model_size in ('large', 'large-v3'):
+        required.append('preprocessor_config.json')  # large-v3 使用 128 个频带。
+    return all(present(name) for name in required) and (present('vocabulary.txt') or present('vocabulary.json'))
+
+
+def prepare_model(model_size: str, *, local_only: bool = False) -> Path:
+    """优先离线检查指定模型；计时转写阶段绝不补下载。"""
+    from faster_whisper import download_model
+
+    if Path(model_size).is_dir():
+        directory = Path(model_size)
+    else:
+        try:
+            directory = Path(download_model(model_size, local_files_only=True))
+        except FileNotFoundError:
+            directory = None
+        if directory is not None and model_files_ready(directory, model_size):
+            return directory
+        if local_only:
+            raise RuntimeError(f'本地模型缺失或不完整: {model_size}')
+        print(f'本地模型缺失或不完整，正在下载: {model_size}', flush=True)
+        directory = Path(download_model(model_size))
+    if not model_files_ready(directory, model_size):
+        raise RuntimeError(f'本地模型缺失或不完整: {model_size}')
+    return directory
+
+
 def normalize_language(language: Optional[str]) -> Optional[str]:
     """auto、空字符串和 None 均表示让 Whisper 自行检测语言。"""
     if language is None or not language.strip() or language.strip().lower() == 'auto':
@@ -155,9 +189,9 @@ def normalize_language(language: Optional[str]) -> Optional[str]:
 
 def transcribe(video_path: str, output_path: str, device: str, gpu_index: int,
                model_size: str = 'large', language: Optional[str] = 'auto',
-               transcript_report: Optional[str] = None) -> bool:
+               transcript_report: Optional[str] = None, *, local_only: bool = False) -> bool:
     """执行转录；机器调用的报告只在完整迭代后生成，不隐式安装组件。"""
-    if transcript_report is None and not check_and_install_whisper():
+    if not local_only and transcript_report is None and not check_and_install_whisper():
         return False
 
     try:
@@ -174,11 +208,9 @@ def transcribe(video_path: str, output_path: str, device: str, gpu_index: int,
     print(f"\n加载模型: {model_size}, 设备: {device}")
 
     try:
-        # 加载模型
-        if device == 'cpu':
-            model = WhisperModel(model_size, device='cpu', compute_type='int8')
-        else:
-            model = WhisperModel(model_size, device='cuda', compute_type='float16')
+        directory = prepare_model(model_size, local_only=local_only)
+        model = WhisperModel(str(directory), device=device, local_files_only=True,
+                             compute_type='int8' if device == 'cpu' else 'float16')
 
         print(f"开始转录: {video_path}")
         import time
@@ -230,6 +262,7 @@ def build_parser() -> argparse.ArgumentParser:
         formatter_class=argparse.RawDescriptionHelpFormatter,
         epilog="""
 示例:
+  python whisper_gpu.py --prepare-model              # 仅检查并下载配置的模型
   python whisper_gpu.py video.mp4                    # 自动选择最优 GPU
   python whisper_gpu.py video.mp4 --gpu 0            # 指定 GPU 0
   python whisper_gpu.py video.mp4 --model large      # 使用 large 模型
@@ -242,7 +275,11 @@ def build_parser() -> argparse.ArgumentParser:
         """
     )
 
-    parser.add_argument('video', help='输入视频文件路径')
+    parser.add_argument('video', nargs='?', help='输入视频文件路径')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--prepare-model', action='store_true', help='仅检查并下载指定模型')
+    mode.add_argument('--local-only', action='store_true', help='仅使用本地模型，不下载或安装')
+    parser.add_argument('--no-install', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('-o', '--output', help='输出字幕文件路径 (默认: 视频名.vtt)')
     parser.add_argument('-g', '--gpu', type=int, help='指定 GPU 索引 (如: 0, 1)')
     parser.add_argument('-m', '--model', default=os.getenv('WHISPER_MODEL', 'large'),
@@ -262,7 +299,21 @@ def main():
     parser = build_parser()
     args = parser.parse_args()
 
+    if args.prepare_model:
+        if not args.no_install and not check_and_install_whisper():
+            sys.exit(1)
+        try:
+            prepare_model(args.model)
+        except ImportError:
+            sys.exit('❌ faster_whisper 导入失败')
+        except Exception as exc:
+            sys.exit(f'❌ 模型准备失败: {exc}')
+        print(f'✅ 模型已就绪: {args.model}')
+        return
+
     # 检查视频文件
+    if not args.video:
+        parser.error('请指定输入视频文件或使用 --prepare-model')
     if not os.path.exists(args.video):
         print(f"❌ 视频文件不存在: {args.video}")
         sys.exit(1)
@@ -290,7 +341,8 @@ def main():
 
     # 执行转录
     success = transcribe(args.video, output_path, device, gpu_index,
-                        args.model, language, transcript_report=args.transcript_report)
+                        args.model, language, transcript_report=args.transcript_report,
+                        local_only=args.local_only)
 
     sys.exit(0 if success else 1)
 

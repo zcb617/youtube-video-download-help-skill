@@ -83,7 +83,8 @@ def task_directory():
 
 def run(command, directory, stage, timeout, *, data=None):
     stage_name = {'metadata': '视频及字幕查询', 'subtitle': '字幕下载',
-                  'audio': '纯音频下载', 'transcription': '本地转写'}[stage]
+                  'audio': '纯音频下载', 'model_preparation': '转写模型准备',
+                  'transcription': '本地转写'}[stage]
     try:
         with subprocess.Popen(
             command, cwd=directory, text=True, encoding='utf-8', errors='replace',
@@ -428,8 +429,15 @@ def download_audio(info, formats, language, options, directory):
 
 
 def recognize(audio, directory, duration):
-    command = [sys.executable, str(Path(__file__).resolve().with_name('whisper_gpu.py')),
-               audio.name, '-l', 'auto', '-o', 'transcript.vtt', '--transcript-report', 'report.json']
+    whisper = [sys.executable, str(Path(__file__).resolve().with_name('whisper_gpu.py'))]
+    status, _, stderr = run(whisper + ['--prepare-model', '--no-install'], directory, 'model_preparation', None)
+    if status:
+        if 'faster_whisper 导入失败' in stderr:
+            raise TranscriptError('dependency_unavailable', '本地语音识别组件不可用。')
+        raise TranscriptError('model_preparation_failed', '转写模型准备失败，请检查 WHISPER_MODEL、网络和磁盘空间。')
+
+    command = whisper + [audio.name, '--local-only', '-l', 'auto', '-o', 'transcript.vtt',
+                         '--transcript-report', 'report.json']
     status, stdout, _ = run(command, directory, 'transcription', 600)
     if status:
         if 'faster_whisper 导入失败' in stdout:

@@ -531,6 +531,10 @@ Added `whisper_gpu.py` for automatic GPU selection and subtitle generation:
 
 **Usage**:
 ```bash
+# Optional: cache the configured model before transcription.
+# Automatic downloads do not count toward the 600-second transcription timeout.
+python scripts/whisper_gpu.py --prepare-model
+
 # Auto-select best GPU
 python scripts/whisper_gpu.py video.mp4
 

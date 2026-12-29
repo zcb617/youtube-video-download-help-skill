@@ -55,6 +55,10 @@ class TranscriptTests(unittest.TestCase):
 
         def fake_child(command, directory, stage, timeout, *, data=None):
             calls.append((stage, directory, command, json.loads(data) if data else None))
+            if stage == 'model_preparation':
+                self.assertIsNone(timeout)
+            if stage == 'transcription':
+                self.assertEqual(timeout, 600)
             if stage in responses:
                 (directory / 'incomplete.part').touch()
                 out = responses[stage]
@@ -146,13 +150,27 @@ class TranscriptTests(unittest.TestCase):
         self.assertNotIn('publishedMs', result)
         self.assertEqual(result['publishedDate'], '2020-01-02')
         self.assertEqual(result['segments'][-1]['endMs'], 3000)
-        self.assertEqual([x[0] for x in calls], ['metadata', 'audio', 'transcription'])
+        self.assertEqual([x[0] for x in calls], ['metadata', 'audio', 'model_preparation', 'transcription'])
         self.assertEqual(calls[1][3]['formats'], [AUDIO])
         self.assertIn('bestaudio[vcodec=none][acodec!=none]', calls[1][2])
         self.assertIn('--ignore-config', calls[1][2])
         self.assertIn('--abort-on-unavailable-fragments', calls[1][2])
         self.assertTrue(calls[2][2][1].endswith('whisper_gpu.py'))
+        self.assertIn('--prepare-model', calls[2][2])
+        self.assertIn('--no-install', calls[2][2])
         self.assertNotIn('--model', calls[2][2])
+        self.assertIn('--local-only', calls[3][2])
+        self.assertNotIn('--model', calls[3][2])
+
+    def test_model_preparation_failure_stops_before_transcription(self):
+        for response, error in [((1, '', COOKIE), 'model_preparation_failed'),
+                                ((1, '', 'faster_whisper 导入失败'), 'dependency_unavailable'),
+                                (KeyboardInterrupt(), 'cancelled')]:
+            with self.subTest(error=error):
+                status, result, calls = self.invoke(responses={'model_preparation': response})
+                self.assertEqual(status, 130 if error == 'cancelled' else 1)
+                self.assertEqual(result['error'], error)
+                self.assertEqual([x[0] for x in calls], ['metadata', 'audio', 'model_preparation'])
 
     def test_metadata_failures_do_not_download(self):
         cases = [
@@ -176,7 +194,7 @@ class TranscriptTests(unittest.TestCase):
                     status, result, calls = self.invoke(responses=responses)
                     if returned_id == VIDEO:
                         self.assertEqual((status, result['source']), (0, expected))
-                        self.assertEqual([x[0] for x in calls], ['metadata', 'audio', 'transcription'])
+                        self.assertEqual([x[0] for x in calls], ['metadata', 'audio', 'model_preparation', 'transcription'])
                     else:
                         self.assertEqual((status, result['error']), (1, expected))
                         self.assertEqual([x[0] for x in calls], ['metadata'])
@@ -195,7 +213,7 @@ class TranscriptTests(unittest.TestCase):
                 meta = info(language='en', subtitles={'zh': [track('zh')]}, formats=[original, MIXED, dubbed])
                 status, result, calls = self.invoke(meta=meta, responses={'subtitle': response})
                 self.assertEqual((status, result['source'], result['language']), (0, 'whisper', 'zh'))
-                self.assertEqual([x[0] for x in calls], ['metadata', 'subtitle', 'audio', 'transcription'])
+                self.assertEqual([x[0] for x in calls], ['metadata', 'subtitle', 'audio', 'model_preparation', 'transcription'])
                 self.assertEqual(calls[2][3]['formats'], [original])
                 self.assertIn(yt.AUDIO_FORMAT, calls[2][2])
 
@@ -206,7 +224,7 @@ class TranscriptTests(unittest.TestCase):
             with self.subTest(changes=changes):
                 status, result, calls = self.invoke(meta=info(**changes))
                 self.assertEqual((status, result['source']), (0, 'whisper'))
-                self.assertEqual([x[0] for x in calls], ['metadata', 'audio', 'transcription'])
+                self.assertEqual([x[0] for x in calls], ['metadata', 'audio', 'model_preparation', 'transcription'])
 
     def test_two_failed_paths_preserve_final_error_and_safe_caption_reason(self):
         meta = info(language='zh', subtitles={'zh': [track('zh')]})
@@ -251,7 +269,7 @@ class TranscriptTests(unittest.TestCase):
             with self.subTest(body=body[:30]):
                 status, result, calls = self.invoke(body=body, meta=info(language='zh', subtitles={'zh': [track('zh')]}))
                 self.assertEqual((status, result['source'], result['text']), (0, 'whisper', '测试文本。'))
-                self.assertEqual([x[0] for x in calls], ['metadata', 'subtitle', 'audio', 'transcription'])
+                self.assertEqual([x[0] for x in calls], ['metadata', 'subtitle', 'audio', 'model_preparation', 'transcription'])
         for vtt in ('WEBVTT\n', 'WEBVTT\n\n00:00:00.000 --> 00:00:01.000\n',
                     'WEBVTT\n\n00:00:00.000 --> 00:00:01.000\nHello\n\n00:00:01.200 -->'):
             with self.subTest(vtt=vtt), self.assertRaises(ValueError):
@@ -264,7 +282,7 @@ class TranscriptTests(unittest.TestCase):
             status, result, calls = self.invoke(responses={'transcription': response})
             self.assertEqual(status, 130 if code == 'cancelled' else 1)
             self.assertEqual(result['error'], code)
-            self.assertEqual(len(calls), 3)
+            self.assertEqual(len(calls), 4)
         status, result, _ = self.invoke(meta=info(duration=8), speech=True)
         self.assertEqual((status, result['error']), (1, 'transcription_incomplete'))
         self.assertEqual(self.invoke(meta=info(duration=8), speech=False)[0], 0)

@@ -487,7 +487,14 @@ def generate_subtitle_with_whisper(video_path: str, output_dir: Path,
 
         video_name = Path(video_path).stem
         output_path = output_dir / f'{video_name}.whisper.vtt'
-        command = ['python3', str(whisper_script), video_path, '-o', str(output_path)]
+        whisper = [sys.executable, str(whisper_script)]
+        print("   🤖 正在检查 Whisper 模型，首次使用时需要下载...")
+        prepared = subprocess.run(whisper + ['--prepare-model'], capture_output=True, text=True)
+        if prepared.returncode:
+            print("   ⚠️  Whisper 模型准备失败，请检查依赖、WHISPER_MODEL、网络和磁盘空间。")
+            return None
+
+        command = whisper + [video_path, '--local-only', '-o', str(output_path)]
         if language and re.fullmatch(r'[a-zA-Z]{2,3}', language.strip()):
             command.extend(['-l', language.strip().lower()])
 
