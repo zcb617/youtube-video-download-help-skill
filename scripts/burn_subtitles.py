@@ -153,7 +153,9 @@ def check_libass_support(ffmpeg_path: str) -> bool:
         )
 
         # 查找 subtitles 滤镜
-        return 'subtitles' in result.stdout.lower()
+        return result.returncode == 0 and any(
+            line.split()[1:2] == ['subtitles'] for line in result.stdout.splitlines()
+        )
 
     except Exception:
         return False

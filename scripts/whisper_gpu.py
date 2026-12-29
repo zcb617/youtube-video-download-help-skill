@@ -236,7 +236,7 @@ def transcribe(video_path: str, output_path: str, device: str, gpu_index: int,
                 e_h = int(seg.end // 3600)
                 e_m = int((seg.end % 3600) // 60)
                 e_s = seg.end % 60
-                f.write(f'{s_h:02d}:{s_m:02d}:{s_s:03.3f} --> {e_h:02d}:{e_m:02d}:{e_s:03.3f}\n')
+                f.write(f'{s_h:02d}:{s_m:02d}:{s_s:06.3f} --> {e_h:02d}:{e_m:02d}:{e_s:06.3f}\n')
                 f.write(f'{seg.text.strip()}\n\n')
 
         if transcript_report is not None:
@@ -283,7 +283,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('-o', '--output', help='输出字幕文件路径 (默认: 视频名.vtt)')
     parser.add_argument('-g', '--gpu', type=int, help='指定 GPU 索引 (如: 0, 1)')
     parser.add_argument('-m', '--model', default=os.getenv('WHISPER_MODEL', 'large'),
-                       choices=['tiny', 'base', 'small', 'medium', 'large'],
+                       choices=['tiny', 'base', 'small', 'medium', 'large', 'large-v3'],
                        help='Whisper 模型大小 (默认: large)')
     parser.add_argument('-l', '--language', default=os.getenv('WHISPER_LANGUAGE', 'auto'),
                        help='识别语言 (默认: auto，自动检测；可指定 zh、en 等)')

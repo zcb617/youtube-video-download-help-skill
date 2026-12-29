@@ -4,30 +4,22 @@
 """
 
 import sys
-import re
-from datetime import timedelta
+
+if __package__:
+    from .utils import time_to_seconds
+else:
+    from utils import time_to_seconds
+
 
 def parse_vtt_time(time_str):
     """解析 VTT 时间格式为秒"""
-    parts = time_str.strip().split(':')
-    if len(parts) == 3:
-        hours = int(parts[0])
-        minutes = int(parts[1])
-        seconds = float(parts[2])
-        return hours * 3600 + minutes * 60 + seconds
-    elif len(parts) == 2:
-        minutes = int(parts[0])
-        seconds = float(parts[1])
-        return minutes * 60 + seconds
-    return 0
+    return time_to_seconds(str(time_str))
 
 def format_srt_time(seconds):
     """格式化为 SRT 时间格式"""
-    td = timedelta(seconds=seconds)
-    hours = int(td.total_seconds() // 3600)
-    minutes = int((td.total_seconds() % 3600) // 60)
-    secs = int(td.total_seconds() % 60)
-    millis = int((td.total_seconds() % 1) * 1000)
+    total, millis = divmod(round(seconds * 1000), 1000)
+    hours, remainder = divmod(total, 3600)
+    minutes, secs = divmod(remainder, 60)
     return f"{hours:02d}:{minutes:02d}:{secs:02d},{millis:03d}"
 
 def extract_subtitle_clip(vtt_file, start_time, end_time, output_file):
@@ -61,8 +53,8 @@ def extract_subtitle_clip(vtt_file, start_time, end_time, output_file):
             sub_start = parse_vtt_time(sub_start_str)
             sub_end = parse_vtt_time(sub_end_str)
 
-            # 检查是否在目标时间范围内
-            if sub_start >= start_seconds and sub_end <= end_seconds:
+            # 跨越剪辑边界的字幕只保留片段内的时间。
+            if sub_start < end_seconds and sub_end > start_seconds:
                 # 收集字幕文本
                 i += 1
                 text_lines = []
@@ -73,8 +65,8 @@ def extract_subtitle_clip(vtt_file, start_time, end_time, output_file):
                 text = ' '.join(text_lines)
 
                 # 调整时间戳（减去起始时间）
-                adjusted_start = sub_start - start_seconds
-                adjusted_end = sub_end - start_seconds
+                adjusted_start = max(sub_start, start_seconds) - start_seconds
+                adjusted_end = min(sub_end, end_seconds) - start_seconds
 
                 subtitles.append({
                     'start': adjusted_start,

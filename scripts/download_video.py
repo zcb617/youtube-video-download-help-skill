@@ -201,7 +201,7 @@ def fetch_video_info(url: str, no_po_token: bool = False,
 def build_download_command(url: str, output_template: str,
                            use_po_token: bool = False,
                            cookies_path: str = '',
-                           ignore_config: bool = False) -> list:
+                           ignore_config: bool = False, *, download_subtitles: bool = True) -> list:
     """构造下载命令，便于复用和单测验证配置注入。"""
     max_height = get_max_video_height()
     youtube = is_youtube_url(url)
@@ -219,16 +219,16 @@ def build_download_command(url: str, output_template: str,
         f'bestvideo[height<=?{max_height}]+bestaudio/best[height<=?{max_height}]',
         '-o', output_template,
     ])
-    if youtube:
+    if youtube and download_subtitles:
         command.extend([
             '--write-subs', '--write-auto-subs',
             '--sub-langs', 'zh,zh-CN,zh-Hans,zh-TW,zh-Hant,en',
             '--sub-format', 'vtt',
         ])
-    else:
-        command.extend(['--abort-on-unavailable-fragments', '--print',
-                        f'after_move:{VIDEO_PATH_MARKER}%(filepath)j'])
-    command.extend(['--no-write-thumbnail', '--progress'])
+    elif not youtube:
+        command.append('--abort-on-unavailable-fragments')
+    command.extend(['--print', f'after_move:{VIDEO_PATH_MARKER}%(filepath)j',
+                    '--no-write-thumbnail', '--progress'])
 
     rate_limit = os.getenv('YT_DLP_RATE_LIMIT', '').strip()
     if rate_limit:
@@ -341,11 +341,14 @@ def upgrade_ytdlp() -> bool:
 
 def download_video(url: str, output_dir: str = None,
                    no_po_token: bool = False,
-                   ignore_config: bool = False) -> dict:
-    """下载单个视频；YouTube 视频保留字幕处理。"""
+                   ignore_config: bool = False, *, auto_transcribe: bool = None,
+                   download_subtitles: bool = True, transcriber=None) -> dict:
+    """未指定转写策略时保留原行为：仅 YouTube 缺字幕时尝试转写。"""
     require_video_url(url)
     url = url.strip()
     youtube = is_youtube_url(url)
+    if auto_transcribe is None:
+        auto_transcribe = youtube and download_subtitles
 
     # 在创建输出目录或查询视频前拒绝错误配置。
     get_max_video_height()
@@ -411,6 +414,7 @@ def download_video(url: str, output_dir: str = None,
     download_cmd = build_download_command(
         url, output_template, use_po_token=use_po_token,
         cookies_path=cookies_path, ignore_config=ignore_config,
+        download_subtitles=download_subtitles,
     )
     download_result = subprocess.run(download_cmd, capture_output=True, text=True)
     if download_result.returncode != 0:
@@ -418,27 +422,25 @@ def download_video(url: str, output_dir: str = None,
         detail = f": {safe_stderr}" if safe_stderr else ''
         raise RuntimeError(f"视频下载失败，yt-dlp 退出码 {download_result.returncode}{detail}")
     video_path = None
-    if youtube:
+    visible_lines = []
+    for line in download_result.stdout.splitlines(keepends=True):
+        if not line.startswith(VIDEO_PATH_MARKER):
+            visible_lines.append(line)
+            continue
+        try:
+            path = json.loads(line[len(VIDEO_PATH_MARKER):])
+        except json.JSONDecodeError as exc:
+            raise RuntimeError('yt-dlp 返回了无效的视频路径') from exc
+        if not isinstance(path, str) or not path:
+            raise RuntimeError('yt-dlp 未返回有效的视频路径')
+        video_path = Path(path)
+    visible_stdout = ''.join(visible_lines)
+    if youtube and video_path is None:  # 兼容未报告最终路径的旧版本
         for ext in ('.mp4', '.webm', '.mkv'):
             potential = output_dir / f'{video_id}{ext}'
             if potential.is_file():
                 video_path = potential
                 break
-        visible_stdout = download_result.stdout
-    else:
-        visible_lines = []
-        for line in download_result.stdout.splitlines(keepends=True):
-            if line.startswith(VIDEO_PATH_MARKER):
-                try:
-                    path = json.loads(line[len(VIDEO_PATH_MARKER):])
-                except json.JSONDecodeError as exc:
-                    raise RuntimeError('yt-dlp 返回了无效的视频路径') from exc
-                if not isinstance(path, str) or not path:
-                    raise RuntimeError('yt-dlp 未返回有效的视频路径')
-                video_path = Path(path)
-            else:
-                visible_lines.append(line)
-        visible_stdout = ''.join(visible_lines)
     if visible_stdout:
         print(sanitize_sensitive_text(visible_stdout), end='')
     if download_result.stderr:
@@ -447,10 +449,10 @@ def download_video(url: str, output_dir: str = None,
         raise RuntimeError('下载后未找到有效的视频文件')
 
     subtitle_path = None
-    if youtube:
+    if youtube and download_subtitles:
         for lang in ('.zh', '.zh-CN', '.zh-Hans', '.zh-TW', '.zh-Hant', '.en'):
             potential = output_dir / f'{video_id}{lang}.vtt'
-            if potential.exists():
+            if potential.is_file() and potential.stat().st_size:
                 subtitle_path = potential
                 break
 
@@ -459,9 +461,10 @@ def download_video(url: str, output_dir: str = None,
     print(f"   大小: {format_file_size(file_size)}")
     if subtitle_path and subtitle_path.exists():
         print(f"✅ 字幕下载完成: {subtitle_path.name}")
-    elif youtube:
+    elif auto_transcribe:
         print("⚠️  未找到字幕，将使用 Whisper 生成...")
-        whisper_result = generate_subtitle_with_whisper(str(video_path), output_dir)
+        generate = transcriber or generate_subtitle_with_whisper
+        whisper_result = generate(str(video_path), output_dir)
         if whisper_result:
             subtitle_path = Path(whisper_result)
             print(f"✅ Whisper 字幕生成完成: {subtitle_path.name}")
@@ -477,8 +480,10 @@ def download_video(url: str, output_dir: str = None,
 
 
 def generate_subtitle_with_whisper(video_path: str, output_dir: Path,
-                                   language: str = None) -> str:
-    """使用 Whisper 生成字幕；只将明确的语言代码传给子进程。"""
+                                   language: str = None, *, model: str = None,
+                                   cpu: bool = False, local_only: bool = False,
+                                   allow_install: bool = True) -> str:
+    """准备和转写使用同一模型；下载模型不计入转写时限。"""
     try:
         whisper_script = Path(__file__).parent / 'whisper_gpu.py'
         if not whisper_script.exists():
@@ -488,14 +493,22 @@ def generate_subtitle_with_whisper(video_path: str, output_dir: Path,
         video_name = Path(video_path).stem
         output_path = output_dir / f'{video_name}.whisper.vtt'
         whisper = [sys.executable, str(whisper_script)]
-        print("   🤖 正在检查 Whisper 模型，首次使用时需要下载...")
-        prepared = subprocess.run(whisper + ['--prepare-model'], capture_output=True, text=True)
-        if prepared.returncode:
-            print("   ⚠️  Whisper 模型准备失败，请检查依赖、WHISPER_MODEL、网络和磁盘空间。")
-            return None
+        if model:
+            whisper.extend(['--model', model])
+        if not local_only:
+            print("   🤖 正在检查 Whisper 模型，首次使用时需要下载...")
+            prepare = whisper + ['--prepare-model']
+            if not allow_install:
+                prepare.append('--no-install')
+            prepared = subprocess.run(prepare, capture_output=True, text=True)
+            if prepared.returncode:
+                print("   ⚠️  Whisper 模型准备失败，请检查依赖、WHISPER_MODEL、网络和磁盘空间。")
+                return None
 
         command = whisper + [video_path, '--local-only', '-o', str(output_path)]
-        if language and re.fullmatch(r'[a-zA-Z]{2,3}', language.strip()):
+        if cpu:
+            command.append('--cpu')
+        if language and re.fullmatch(r'(?:[a-zA-Z]{2,3}|auto)', language.strip()):
             command.extend(['-l', language.strip().lower()])
 
         print("   🤖 正在使用 Whisper 生成字幕...")

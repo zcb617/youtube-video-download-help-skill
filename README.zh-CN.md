@@ -106,7 +106,53 @@ ffmpeg -filters 2>&1 | grep subtitles
 
 ## 使用方法
 
-### 按网址下载单个视频
+### 统一命令 ytd（Linux 开发版）
+
+在源码目录直接运行 `./ytd --help`。要从任意目录调用，可以给当前用户创建一个指向源码的链接，不需要管理员权限：
+
+```bash
+mkdir -p "$HOME/.local/bin"
+ln -s "$PWD/ytd" "$HOME/.local/bin/ytd"
+export PATH="$HOME/.local/bin:$PATH"   # 已在 PATH 中则跳过
+ytd --version
+ytd doctor                           # 只检查，不安装
+ytd setup                            # 预览缺失项和安装计划
+ytd setup --yes                      # 确认后，仅用 pip 补齐 yt-dlp 和 python-dotenv
+```
+
+链接依赖原项目目录，卸载只需删除该链接。若系统限制 pip 安装，请先创建并激活 Python 虚拟环境，再运行上述命令。视频剪辑需安装 FFmpeg，烧录还需其支持 `subtitles` 滤镜。验证服务、语音识别组件和模型都不是查询的前置条件。
+
+```bash
+URL='https://www.youtube.com/watch?v=jNQXAC9IVRw'
+ytd info "$URL"
+ytd list 'https://www.youtube.com/@YouTube/videos' --limit 10
+ytd download "$URL" -o ./downloads --json
+ytd download "$URL" --no-subtitles                 # 只要视频
+ytd download "$URL" --no-transcribe                # 视频 + 平台已有字幕，不做本地转写
+ytd download "$URL" --auto-transcribe              # 缺字幕才按配置检查、下载模型并转写
+ytd download "$URL" --auto-transcribe --model base # 本次指定模型，不改配置
+ytd download "$URL" --auto-transcribe --local-only # 不下载模型，缺少本地模型则报错
+
+# 以下文件名替换为实际路径。-o 对下载表示目录，对其他命令表示输出文件。
+ytd clip input.mp4 --start 60 --end 00:03:00 -o clip.mp4
+ytd subtitle extract input.vtt --start 60 --end 180 -o en.srt
+# 先准备好与 en.srt 逐条对应的译文 zh.srt
+ytd subtitle merge en.srt zh.srt -o bilingual.srt
+ytd subtitle burn clip.mp4 bilingual.srt -o result.mp4
+
+# 仅在需要转写时准备模型，确认前可省去 --yes 查看计划
+ytd setup --model base --yes
+ytd transcribe input.mp4 --model base -o input.vtt
+```
+
+- `info` 和 `download` 接受 yt-dlp 支持的单视频页面或直链，`list` 仅接受 YouTube 频道或播放列表。统一命令忽略本机 yt-dlp 配置，读取项目 `.env`，已有环境变量优先。
+- `download` 返回 `video_path` 和首选 `subtitle_path`（绝对路径）。三个字幕选项互斥，命令行优先于 `.env` 中的 `AUTO_TRANSCRIBE=true/false`。未配置时默认获取现有字幕、不转写，缺字幕返回 `null`。`--no-subtitles` 不下载字幕、不转写，也不返回之前留下的字幕。
+- 平台字幕目前只对 YouTube 获取中英文字幕（含平台自动生成的）。`--auto-transcribe` 在找不到字幕时才运行，对其他网站下载的视频也可启用。模型按 `--model` → `WHISPER_MODEL` → `large` 选择；本地缺失时自动下载，除非指定 `--local-only`。已下载的视频不会因转写失败而删除。
+- 转写组件缺失时返回退出码 3，不自动安装软件；可用 `ytd setup --model base --yes` 准备。自动转写和单独的 `ytd transcribe` 均支持 `--language zh`、`--cpu`，单独转写始终只用本地模型。想跳过平台字幕、强制重新识别时，先用 `--no-subtitles` 下载，再执行 `ytd transcribe`。
+- 剪辑和字幕提取均接受秒数或 `HH:MM:SS`，支持小数秒。提取时按片段起点重新计时。合并按顺序配对，条数不等时截断至较短一侧并发出警告。请使用新的输出文件名，已有目标文件可能被覆盖。
+- 任何命令都可加 `--json`。标准输出只有一个对象：成功为 `{"ok":true,"data":{...}}`，失败为 `{"ok":false,"error":{"code":"...","message":"..."}}`。日志在标准错误，调用方不要合并两路输出。退出码：`0` 成功、`1` 执行失败、`2` 参数错误、`3` 缺少依赖。`doctor` 成功表示检查完成，按 `data.features` 判断具体功能，`setup` 的自动安装计划见 `data.plan`。
+
+### 旧脚本：按网址下载单个视频
 
 ```bash
 python3 scripts/download_video.py "<视频网址>" [输出目录]
@@ -116,7 +162,7 @@ python3 scripts/download_video.py "<视频网址>" [输出目录]
 
 脚本每次下载一个视频；YouTube 频道或播放列表仍使用 `--limit` 枚举。X 长文网址本身能否解析取决于 `yt-dlp`，如果不能解析，需要提供长文中实际的视频地址。
 
-### 转写模型准备
+### 旧脚本：转写模型准备
 
 需要本地转写时，脚本先检查 `.env` 中 `WHISPER_MODEL` 指定的模型（默认 `large`）。缺少必要文件时自动下载，准备成功后才开始计算 600 秒转写时限。已有可用字幕时跳过这一步。
 

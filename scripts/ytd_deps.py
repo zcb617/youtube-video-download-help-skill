@@ -1,0 +1,117 @@
+"""按需检查依赖。只有 setup --yes 可以安装组件；下载时可显式启用缺字幕自动转写。"""
+import os
+import platform
+import shutil
+import subprocess
+import sys
+from importlib import metadata
+
+from burn_subtitles import check_libass_support
+
+
+class DependencyError(RuntimeError):
+    pass
+
+
+def ffmpeg_path(burn=False):
+    path = shutil.which(os.getenv('FFMPEG_PATH') or 'ffmpeg')
+    if not path:
+        raise DependencyError('找不到 FFmpeg，请安装或配置 FFMPEG_PATH')
+    if burn and not check_libass_support(path):
+        raise DependencyError('烧录需要带 subtitles 滤镜的 FFmpeg（libass）')
+    return path
+
+
+def local_model(name):
+    from whisper_gpu import prepare_model
+    try:
+        return prepare_model(name, local_only=True)
+    except (ImportError, OSError, RuntimeError) as exc:
+        raise DependencyError(f'转写组件或模型不可用，请运行 ytd setup --model {name}：{exc}') from exc
+
+
+def _version(*cmd):
+    try:
+        result = subprocess.run(cmd, text=True, capture_output=True, timeout=10)
+        if result.returncode == 0 and result.stdout.strip():
+            return result.stdout.splitlines()[0]
+    except (OSError, subprocess.TimeoutExpired):
+        pass
+    return None
+
+
+def _package(name):
+    try:
+        return metadata.version(name)
+    except metadata.PackageNotFoundError:
+        return None
+
+
+def doctor(model):
+    checks = {}
+
+    def check(name, version, hint='', available=None):
+        ready = bool(version) if available is None else available
+        checks[name] = {'available': ready, 'version': version, 'hint': '' if ready else hint}
+        return ready
+
+    check('python', platform.python_version())
+    dotenv = check('python-dotenv', _package('python-dotenv'), '运行 ytd setup --yes')
+    downloader = check('yt-dlp', _version('yt-dlp', '--version'), '运行 ytd setup --yes，确认安装目录在 PATH 中')
+    executable = os.getenv('FFMPEG_PATH') or 'ffmpeg'
+    ffmpeg = check('ffmpeg', _version(executable, '-version'), '安装 FFmpeg 或设置 FFMPEG_PATH')
+    burn = check('subtitles', None, '安装带 libass 的 FFmpeg', ffmpeg and check_libass_support(executable))
+    node = _version('node', '--version')
+    major = (node or '').lstrip('v').split('.')[0]
+    check('node', node, '按需安装 Node.js 20+（YouTube 验证）', major.isdigit() and int(major) >= 20)
+    check('bgutil-ytdlp-pot-provider', _package('bgutil-ytdlp-pot-provider'), '可选：详见 README.zh-CN.md 的验证服务说明')
+    running = False
+    if dotenv and os.getenv('PO_TOKEN_ENABLED', 'true').lower() == 'true':
+        from download_video import check_po_token_server
+        running = check_po_token_server(os.getenv('PO_TOKEN_PROVIDER_URL', 'http://127.0.0.1:4416'))
+    check('po-token', None, '验证服务未启用或未运行，按需运行 start_po_token_service.sh', running)
+    hint = f'运行 ytd setup --model {model} --yes'
+    whisper = check('faster-whisper', _package('faster-whisper'), hint)
+    ready = False
+    if whisper:
+        try:
+            local_model(model)
+            ready = True
+        except (DependencyError, ValueError) as exc:
+            hint = str(exc)
+    check('model', model, hint, ready)
+    features = {
+        'info': downloader and dotenv, 'list': downloader and dotenv,
+        'download': downloader and dotenv, 'clip': ffmpeg,
+        'subtitle extract': True, 'subtitle merge': True, 'subtitle burn': burn,
+        'transcribe': ready,
+    }
+    return {'checks': checks, 'features': features}
+
+
+def setup(model, yes):
+    """默认只列计划。显式指定模型才准备语音识别，其余系统组件仅提示。"""
+    name = model or os.getenv('WHISPER_MODEL', 'large')
+    report = doctor(name)
+    packages = ['python-dotenv', 'yt-dlp']
+    if model:
+        packages.append('faster-whisper')
+    missing = [p for p in packages if not report['checks'][p]['available']]
+    prepare = model if model and not report['checks']['model']['available'] else None
+    plan = {'packages': missing, 'model': prepare}
+    if yes and missing:
+        command = [sys.executable, '-m', 'pip', 'install', '--no-input']
+        if sys.prefix == sys.base_prefix:
+            command.append('--user')
+        result = subprocess.run(command + missing, stdout=sys.stderr)
+        if result.returncode:
+            raise RuntimeError('安装失败，请检查 pip 和网络，或在 Python 虚拟环境中重试')
+    if yes and prepare:
+        from whisper_gpu import prepare_model
+        prepare_model(prepare)
+    if yes and (missing or prepare):
+        report = doctor(name)
+        for item in missing + (['model'] if prepare else []):
+            if not report['checks'][item]['available']:
+                raise DependencyError(f"{item} 仍不可用：{report['checks'][item]['hint']}")
+    return {**report, 'plan': plan, 'confirmed': yes}

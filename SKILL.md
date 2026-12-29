@@ -18,6 +18,28 @@ model: claude-sonnet-4-5-20250514
 
 > **Installation**: If you're installing this skill from GitHub, please refer to [README.md](README.md#installation) for installation instructions. The recommended method is `npx skills add https://github.com/zcb617/youtube-video-download-help-skill`.
 
+## Linux 统一命令调用示例
+
+如果已安装 `ytd`，可用下面的命令执行对应步骤；未安装时可使用 Skill 目录中 `ytd` 的绝对路径或沿用原脚本。仍按下方流程分析章节并等待用户选择。
+
+```bash
+ytd doctor --json
+ytd info "$URL" --json
+# 下载时按用户需求选一条执行，不要依次执行：
+ytd download "$URL" -o "$OUTPUT_DIR" --no-subtitles --json    # 只要视频
+ytd download "$URL" -o "$OUTPUT_DIR" --no-transcribe --json   # 获取已有字幕，不转写
+ytd download "$URL" -o "$OUTPUT_DIR" --auto-transcribe --json # 缺字幕时转写，可按需下载模型
+# 如果只允许使用已缓存的模型，在 --auto-transcribe 后加 --local-only
+# 用户选定片段后，视频和字幕使用同一组起止时间
+ytd clip "$VIDEO_PATH" --start 60 --end 180 -o clip.mp4 --json
+ytd subtitle extract "$SUBTITLE_PATH" --start 60 --end 180 -o en.srt --json
+# 完成逐条翻译并生成 zh.srt 后
+ytd subtitle merge en.srt zh.srt -o bilingual.srt --json
+ytd subtitle burn clip.mp4 bilingual.srt -o result.mp4 --json
+```
+
+逐次检查退出码并解析标准输出。下载成功后从 `data.video_path` 和 `data.subtitle_path` 取实际路径，不猜文件名。字幕为 `null` 时不要擅自转写；若用户另行要求，可执行 `ytd transcribe "$VIDEO_PATH" --json` 并使用返回的 `data.subtitle_path`。退出码 3 表示缺少依赖，用 `ytd setup --json` 预览；准备模型时显式指定 `--model`，仅在用户确认后加 `--yes`。
+
 ## 工作流程
 
 你将按照以下 6 个阶段执行 YouTube 视频剪辑任务：
