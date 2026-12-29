@@ -1,0 +1,451 @@
+"""Native launcher integration tests. Run through CTest: no network or real HOME."""
+import configparser
+import hashlib
+import json
+import os
+from pathlib import Path
+import shutil
+import subprocess
+import sys
+import sysconfig
+import tarfile
+import tempfile
+import unittest
+import zipfile
+
+ROOT = Path(__file__).resolve().parents[1]
+ENABLED = os.environ.get('YTD_NATIVE_TEST') == '1' and sys.platform.startswith('linux')
+VIDEO = 'https://youtu.be/Ckt1cj0xjRM'
+
+
+def executable(path, body):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(f'#!{sys.executable}\n' + body, encoding='utf-8')
+    path.chmod(0o755)
+    return path
+
+
+def wheel(path, dist, module, code):
+    identity = dist + '-1.0.dist-info'
+    with zipfile.ZipFile(path, 'w') as archive:
+        archive.writestr(module + '/__init__.py', code)
+        archive.writestr(identity + '/METADATA', f'Metadata-Version: 2.1\nName: {dist}\nVersion: 1.0\n')
+        archive.writestr(identity + '/WHEEL', 'Wheel-Version: 1.0\nRoot-Is-Purelib: true\nTag: py3-none-any\n')
+        archive.writestr(identity + '/RECORD', '')
+    return path
+
+
+def artifact(path, entry, version=None, **extra):
+    result = {'entry': entry, 'url': path.as_uri(), 'sha256': hashlib.sha256(path.read_bytes()).hexdigest(), **extra}
+    if version:
+        result['version'] = version
+    return result
+
+
+TOOL = r'''
+import json, os, sys
+from pathlib import Path
+name = Path(sys.argv[0]).name
+version = {'yt-dlp': '2026.12.12', 'ffmpeg': 'ffmpeg version 8.1',
+           'ffprobe': 'ffprobe version 8.1', 'node': 'v24.1.2'}
+args = sys.argv[1:]
+with open(os.environ['YTD_TEST_LOG'], 'a', encoding='utf-8') as log:
+    log.write(json.dumps({'tool': name, 'location': sys.argv[0], 'args': args, 'cwd': os.getcwd(),
+                          'path': os.environ.get('PATH')}, ensure_ascii=False) + '\n')
+if args in (['-version'], ['--version']):
+    print(version[name])
+elif args == ['-filters']:
+    print(' ... subtitles V->V Render subtitles')
+elif name == 'ffmpeg':
+    if '故障' in ' '.join(args):
+        sys.exit('clip tool reported actual error')
+    Path(args[-1]).write_bytes(b'fixture clip')
+elif name == 'yt-dlp':
+    if 'failure' in args[-1]:
+        sys.exit('fixture remote error')
+    assert args[args.index('--js-runtimes') + 1].startswith('node:')
+    print(json.dumps({'id': 'Ckt1cj0xjRM', 'title': '中文标题'}))
+else:
+    sys.exit('unexpected call')
+'''
+
+
+@unittest.skipUnless(ENABLED, '通过 Linux CTest 运行原生集成测试')
+class NativeIntegration(unittest.TestCase):
+    @classmethod
+    def setUpClass(cls):
+        tmp = tempfile.TemporaryDirectory(prefix='ytd-native-fixtures-')
+        cls.addClassCleanup(tmp.cleanup)
+        cls.root = Path(tmp.name)
+        assets = cls.root / '本地 安装源'
+        assets.mkdir()
+        # This fixture models an independent launch path without copying the
+        # host user environment. The copied binary uses the build host stdlib;
+        # the production pinned standalone asset is separately smoke-tested.
+        cls.python_asset = assets / 'python.tar.gz'
+        base_python = Path(sys._base_executable).resolve()
+        runtime_config = assets / 'pyvenv.cfg'
+        runtime_config.write_text(f'home = {base_python.parent}\ninclude-system-site-packages = false\n', encoding='utf-8')
+        with tarfile.open(cls.python_asset, 'w:gz') as archive:
+            archive.add(base_python, arcname='python/bin/python3')
+            archive.add(runtime_config, arcname='python/pyvenv.cfg')
+        binroot = assets / 'fixture-bin'
+        for name in ('ffmpeg', 'ffprobe', 'yt-dlp', 'node'):
+            executable(binroot / name, TOOL)
+        ffmpeg = assets / 'ffmpeg.tar.xz'
+        with tarfile.open(ffmpeg, 'w:xz') as archive:
+            for name in ('ffmpeg', 'ffprobe'):
+                archive.add(binroot / name, arcname='ffmpeg-fixture/bin/' + name)
+        node = assets / 'node.tar.gz'
+        with tarfile.open(node, 'w:gz') as archive:
+            archive.add(binroot / 'node', arcname='node-fixture/bin/node')
+        manifest = json.loads((ROOT / 'native/dependencies.json').read_text(encoding='utf-8'))
+        manifest['linux'] = {
+            'python': artifact(cls.python_asset, 'python/bin/python3', 'fixture'),
+            'yt_dlp': artifact(binroot / 'yt-dlp', 'yt-dlp', 'fixture'),
+            'ffmpeg': artifact(ffmpeg, 'bin/ffmpeg', 'fixture', ffprobe='bin/ffprobe'),
+            'node': artifact(node, 'bin/node', 'fixture'),
+        }
+        import ensurepip
+        possible = [Path(ensurepip.__file__).with_name('_bundled')]
+        if directory := sysconfig.get_config_var('WHEEL_PKG_DIR'):
+            possible.append(Path(directory))
+        pip = next((p for directory in possible for p in directory.glob('pip-*.whl')), None)
+        if not pip:
+            raise RuntimeError('原生测试需构建机 ensurepip 自带的 pip wheel，不联网下载')
+        dotenv = wheel(assets / 'python_dotenv-1.0-py3-none-any.whl', 'python_dotenv', 'dotenv',
+                       'def load_dotenv(*args, **kwargs):\n    return False\n')
+        whisper = wheel(assets / 'faster_whisper-1.0-py3-none-any.whl', 'faster_whisper', 'faster_whisper', '''
+from types import SimpleNamespace
+class WhisperModel:
+    def __init__(self, path, **kwargs):
+        assert 'faster-whisper-base' in path
+    def transcribe(self, path, **kwargs):
+        return [SimpleNamespace(start=0.0, end=1.0, text='共享模型成功')], SimpleNamespace()
+''')
+        manifest['wheels'].update({'pip': artifact(pip, pip.name), 'python-dotenv': artifact(dotenv, dotenv.name),
+                                   'faster-whisper': artifact(whisper, whisper.name)})
+        path = assets / 'dependencies.json'
+        path.write_text(json.dumps(manifest), encoding='utf-8')
+        build = cls.root / 'build'
+        cmake = os.environ.get('YTD_TEST_CMAKE', 'cmake')
+        build_options = json.loads(os.environ.get('YTD_TEST_CMAKE_ARGS', '[]'))
+        for key in ('CMAKE_CXX_COMPILER', 'CURL_INCLUDE_DIR', 'CURL_LIBRARY', 'LibArchive_INCLUDE_DIR', 'LibArchive_LIBRARY'):
+            if val := os.environ.get(f'YTD_TEST_{key}'):
+                build_options.append(f'-D{key}={val}')
+        subprocess.run([cmake, '-S', str(ROOT), '-B', str(build), '-DCMAKE_BUILD_TYPE=Release', '-DBUILD_TESTING=OFF',
+                        '-DYTD_LOCAL_ASSETS=ON', f'-DYTD_DEPENDENCIES_MANIFEST={path}', *build_options], check=True)
+        subprocess.run([cmake, '--build', str(build), '--parallel', '4'], check=True)
+        cls.ytd = build / 'runtime/ytd'
+        cls.dotenv_asset = dotenv
+        cls.whisper_asset = whisper
+        cls.tool_assets = [binroot / 'yt-dlp', ffmpeg, node]
+
+    def setUp(self):
+        tmp = tempfile.TemporaryDirectory(prefix='中文 ytd 测试 ', dir=self.root)
+        self.addCleanup(tmp.cleanup)
+        self.home = Path(tmp.name)
+        self.cwd = self.home / '调用 目录'
+        self.cwd.mkdir()
+        self.bin = self.home / '系统 路径'
+        self.bin.mkdir()
+        self.log = self.home / 'calls.jsonl'
+        self.config = self.home / '配置 根/ytd/config.ini'
+        self.data = self.home / '数据 根/ytd'
+        self.env = dict(HOME=str(self.home), XDG_CONFIG_HOME=str(self.config.parent.parent),
+                        XDG_DATA_HOME=str(self.data.parent), PATH=str(self.bin),
+                        YTD_TEST_LOG=str(self.log), LC_ALL='C.UTF-8', PO_TOKEN_ENABLED='false',
+                        HF_HUB_CACHE=str(self.home / 'hf'), MODELSCOPE_CACHE=str(self.home / 'ms'),
+                        PYTHONPATH=str(self.home / 'ignored'), TMPDIR=str(self.home),
+                        http_proxy='http://127.0.0.1:9', https_proxy='http://127.0.0.1:9')
+
+    def invoke(self, *args, status=0, machine=True):
+        result = subprocess.run([self.ytd, *args, *(['--json'] if machine else [])], env=self.env, cwd=self.cwd,
+                                capture_output=True, encoding='utf-8', stdin=subprocess.DEVNULL, timeout=80)
+        self.assertEqual(result.returncode, status, result.stdout + result.stderr)
+        if not machine:
+            return result
+        payload = json.loads(result.stdout)
+        self.assertEqual(payload['ok'], status == 0, result.stdout)
+        if not status:
+            return payload['data'], result.stderr
+        self.assertEqual(payload['error']['code'], {1: 'EXECUTION_FAILED', 2: 'INVALID_ARGUMENT', 3: 'MISSING_DEPENDENCY'}[status])
+        return payload['error']['message'], result.stderr
+
+    def calls(self):
+        if not self.log.exists():
+            return []
+        return [json.loads(line) for line in self.log.read_text(encoding='utf-8').splitlines()]
+
+    def read_config(self):
+        config = configparser.ConfigParser(interpolation=None)
+        config.read(self.config, encoding='utf-8-sig')
+        return config
+
+    def tools(self, bindir):
+        for name in ('ffmpeg', 'ffprobe', 'yt-dlp', 'node'):
+            executable(bindir / name, TOOL)
+
+    def system_python(self, bindir):
+        (bindir / 'python3').symlink_to(sys.executable)
+
+    def test_unconfigured_gate_only_reads_marker(self):
+        self.tools(self.bin)
+        spy = self.home / 'python-called'
+        executable(self.bin / 'python3', f'from pathlib import Path\nPath({str(spy)!r}).touch()\n')
+        patterns = [None, '[setup]\n', '[setup]\nsetup_completed=0\n',
+                    '[setup]\nsetup_completed=TRUE\n', '[other]\nsetup_completed=1\n']
+        for ini in patterns:
+            if ini:
+                self.config.parent.mkdir(parents=True, exist_ok=True)
+                self.config.write_text(ini, encoding='utf-8')
+            for command in [('info', VIDEO), ('clip', 'missing.mp4'), ('unknown-business',)]:
+                with self.subTest(ini=ini, command=command):
+                    message, _ = self.invoke(*command, status=3)
+                    self.assertEqual(message, '请先执行 ytd setup --yes')
+        self.assertFalse(spy.exists())
+        self.assertFalse(self.log.exists())
+        self.assertFalse(self.data.exists())
+        self.assertIn('setup --yes', self.invoke('list', status=3, machine=False).stderr)
+
+    def test_no_python_preview_doctor_help_and_version_are_read_only(self):
+        self.system_python(self.cwd)  # Not in PATH; must not search even cwd.
+        self.tools(self.cwd)
+        original, _ = self.invoke('setup')
+        self.assertFalse(original['confirmed'])
+        self.assertIn('python', original['plan']['packages'])
+        for name in ('python', 'ffmpeg', 'ffprobe', 'yt-dlp', 'node'):
+            self.assertFalse(original['checks'][name]['available'])
+        doctor, _ = self.invoke('doctor')
+        self.assertFalse(doctor['checks']['python']['available'])
+        self.assertIn('--start', self.invoke('subtitle', 'extract', '--help')[0]['text'])
+        self.assertIn('subtitle', self.invoke('--help')[0]['text'])
+        release = (ROOT / 'VERSION').read_text().strip()
+        self.assertEqual(self.invoke('--version')[0]['text'], f'ytd {release}')
+        source = json.loads(subprocess.check_output([sys.executable, str(ROOT / 'ytd'), 'version', '--json'],
+                                                       encoding='utf-8'))['data']
+        self.assertEqual(self.invoke('version')[0], source)
+        self.invoke('setup', '--yes', '--source', 'modelscope', status=2)
+        self.assertFalse(self.log.exists())
+        self.assertFalse(self.config.exists())
+        self.assertFalse(self.data.exists())
+
+    def test_managed_setup_retry_reuse_and_shared_model(self):
+        self.system_python(self.cwd)
+        self.tools(self.cwd)
+        model = self.home / 'ms/models/Systran/faster-whisper-base'
+        model.mkdir(parents=True)
+        for name in ('model.bin', 'config.json', 'tokenizer.json', 'vocabulary.txt'):
+            (model / name).write_text('fixture', encoding='utf-8')
+        report, logs = self.invoke('setup', '--yes')
+        self.assertTrue(report['confirmed'])
+        self.assertIn('下载并验证独立 Python', logs)
+        self.assertFalse(report['checks']['faster-whisper']['available'])
+        config = self.read_config()
+        self.assertEqual(config['setup']['setup_completed'], '1')
+        self.assertEqual(config['python']['source'], 'managed')
+        base = Path(config['python']['executable'])
+        runtime = Path(config['runtime']['python'])
+        self.assertTrue(base.is_relative_to(self.data / 'runtime/python'))
+        self.assertTrue(runtime.is_relative_to(self.data / 'venv'))
+        self.assertNotEqual(base, runtime)
+        for name in ('ffmpeg', 'ffprobe', 'node', 'yt_dlp'):
+            self.assertTrue(Path(config['runtime'][name]).is_relative_to(self.data / 'runtime'))
+        report, repeated = self.invoke('setup', '--yes')
+        self.assertEqual(report['plan']['packages'], [])
+        self.assertNotIn('下载并验证', repeated)
+        self.assertEqual(str(runtime), self.read_config()['runtime']['python'])
+        self.assertTrue(all(str(self.data) in call['location'] for call in self.calls()))
+        explicit, _ = self.invoke('setup', '--model', 'base', '--source', 'modelscope')
+        self.assertIsNone(explicit['plan']['model'])
+        self.assertNotIn('modelscope', explicit['plan']['packages'])
+        report, _ = self.invoke('setup', '--model', 'base', '--source', 'modelscope', '--yes')
+        self.assertEqual(report['checks']['model']['path'], str(model))
+        self.assertEqual(report['checks']['model']['source'], 'modelscope')
+        self.assertFalse((self.home / 'hf').exists())
+        (self.cwd / '录音 文件').touch()
+        result, _ = self.invoke('transcribe', '录音 文件', '--model', 'base', '--cpu')
+        self.assertIn('共享模型成功', Path(result['subtitle_path']).read_text(encoding='utf-8'))
+
+    def test_system_selection_reuses_first_compatible_and_updates_atomically(self):
+        good = self.home / '中间 路径'
+        later = self.home / '后面 路径'
+        for directory in (good, later):
+            self.tools(directory)
+            self.system_python(directory)
+        executable(self.bin / 'python3', 'raise SystemExit(1)\n')
+        executable(self.bin / 'ffmpeg', TOOL.replace('ffmpeg version 8.1', 'ffmpeg version 3.0'))
+        executable(self.bin / 'yt-dlp', TOOL.replace('2026.12.12', '2024.01.01'))
+        self.env['PATH'] = os.pathsep.join(map(str, (self.bin, good, later)))
+        self.config.parent.mkdir(parents=True)
+        contents = '; 不可丢失的注释\n[other]\nnew=%hello#yes\n\n[setup]\nsetup_completed=0\nkeep=unchanged\n'
+        self.config.write_text(contents, encoding='utf-8-sig')
+        self.invoke('setup')
+        self.assertEqual(self.config.read_text(encoding='utf-8-sig'), contents)
+        report, logs = self.invoke('setup', '--yes')
+        self.assertNotIn('下载并验证独立 Python', logs)
+        c = self.read_config()
+        self.assertEqual(c['python']['source'], 'system')
+        self.assertEqual(c['python']['executable'], str(good / 'python3'))
+        self.assertEqual(c['setup']['keep'], 'unchanged')
+        self.assertEqual(c['other']['new'], '%hello#yes')
+        self.assertTrue(self.config.read_bytes().startswith(b'\xef\xbb\xbf; '))
+        for key, name in [('ffmpeg', 'ffmpeg'), ('ffprobe', 'ffprobe'), ('yt_dlp', 'yt-dlp'), ('node', 'node')]:
+            self.assertEqual(c['runtime'][key], str(good / name))
+        self.assertFalse(any(str(later) in item['location'] for item in self.calls()))
+        configured = self.config.read_bytes()
+        self.log.unlink()
+        self.env['PATH'] = str(later)
+        (self.cwd / '原始 视频.mp4').touch()
+        target = '输出 "中文" 字幕.mp4'
+        result, _ = self.invoke('clip', '原始 视频.mp4', '--start', '0', '--end', '2', '-o', target)
+        self.assertEqual(Path(result['video_path']).read_bytes(), b'fixture clip')
+        call, = self.calls()
+        self.assertEqual(call['location'], str(good / 'ffmpeg'))
+        self.assertEqual(call['cwd'], str(self.cwd))
+        self.assertEqual(call['path'], str(good) + os.pathsep + str(later))
+        self.assertEqual(call['args'][-1], str(self.cwd / target))
+        self.assertEqual(self.env['PATH'], str(later))
+        self.assertEqual(self.invoke('info', VIDEO)[0]['title'], '中文标题')
+        message, _ = self.invoke('info', VIDEO + '?failure', status=1)
+        self.assertIn('fixture remote error', message)
+        failure, _ = self.invoke('clip', '原始 视频.mp4', '--start', '0', '--end', '2', '-o', '故障.mp4', status=1)
+        self.assertIn('clip tool reported actual error', failure)
+        failure = self.invoke('clip', '原始 视频.mp4', '--start', '0', '--end', '2', '-o', '故障.mp4', status=1, machine=False)
+        self.assertIn('clip tool reported actual error', failure.stderr)
+        self.log.unlink()
+        (good / 'ffmpeg').unlink()
+        message, _ = self.invoke('clip', '原始 视频.mp4', '--start', '0', '--end', '2', '-o', 'other', status=3)
+        self.assertIn(str(good / 'ffmpeg'), message)
+        self.assertNotIn('请先执行', message)
+        self.assertFalse(self.log.exists())
+        diagnosed, _ = self.invoke('doctor')
+        self.assertFalse(diagnosed['checks']['ffmpeg']['available'])
+        self.assertEqual(diagnosed['checks']['ffmpeg']['path'], str(good / 'ffmpeg'))
+        self.assertFalse(any(str(later) in item['location'] for item in self.calls()))
+        runtime = Path(c['runtime']['python'])
+        self.assertTrue(runtime.is_relative_to(self.home))
+        runtime.unlink()
+        message, _ = self.invoke('unknown-business', status=1)
+        self.assertIn(str(runtime), message)
+        self.assertEqual(configured, self.config.read_bytes())
+        self.env['PATH'] = ''  # Do not reuse the previously saved system interpreter outside PATH.
+        self.invoke('setup', '--yes')
+        self.assertEqual(self.read_config()['python']['source'], 'managed')
+
+    def test_system_python_reuses_user_libraries_for_setup_doctor_and_business(self):
+        self.tools(self.bin)
+        python = self.bin / 'python3'
+        python.symlink_to(sys._base_executable)
+        self.env['PYTHONUSERBASE'] = str(self.home / '用户 Python 库')
+        user_site = Path(subprocess.check_output([python, '-m', 'site', '--user-site'],
+                                                 env=self.env, text=True).strip())
+        self.assertTrue(user_site.is_relative_to(self.home))
+        for asset in (self.dotenv_asset, self.whisper_asset):
+            with zipfile.ZipFile(asset) as fixture:
+                fixture.extractall(user_site)
+        model = self.home / 'ms/models/Systran/faster-whisper-base'
+        model.mkdir(parents=True)
+        for name in ('model.bin', 'config.json', 'tokenizer.json', 'vocabulary.txt'):
+            (model / name).write_text('fixture', encoding='utf-8')
+        for args in [('setup',), ('setup', '--yes'), ('doctor',)]:
+            report, logs = self.invoke(*args, '--model', 'base')
+            for name in ('python-dotenv', 'faster-whisper'):
+                self.assertEqual(report['checks'][name]['version'], '1.0')
+            if args[0] == 'setup':
+                self.assertEqual(report['plan'], {'packages': [], 'model': None})
+            self.assertNotIn('下载并验证', logs)
+        self.assertEqual(self.read_config()['runtime']['python'], str(python))
+        self.assertFalse((self.data / 'venv').exists())
+        self.assertEqual(self.invoke('info', VIDEO)[0]['title'], '中文标题')
+        (self.cwd / '录音 文件').touch()
+        result, _ = self.invoke('transcribe', '录音 文件', '--model', 'base', '--cpu')
+        self.assertIn('共享模型成功', Path(result['subtitle_path']).read_text(encoding='utf-8'))
+
+    def test_existing_base_with_libraries_does_not_create_venv(self):
+        prefix = self.home / '已备好库的环境'
+        subprocess.run([sys.executable, '-B', '-m', 'venv', '--without-pip', str(prefix)],
+                       check=True, env=self.env)
+        bindir = prefix / 'bin'
+        python = bindir / 'python3'
+        libraries = Path(subprocess.check_output([str(python), '-B', '-c',
+                                                 'import sysconfig;print(sysconfig.get_path("purelib"))'],
+                                                env=self.env, text=True).strip())
+        with zipfile.ZipFile(self.dotenv_asset) as fixture:
+            fixture.extractall(libraries)
+        self.tools(bindir)
+        self.env['PATH'] = str(bindir)
+        report, logs = self.invoke('setup', '--yes')
+        self.assertEqual(report['plan']['packages'], [])
+        config = self.read_config()
+        self.assertEqual(config['python']['source'], 'system')
+        self.assertEqual(config['runtime']['python'], str(python))
+        self.assertFalse((self.data / 'venv').exists())
+        self.assertNotIn('下载并验证', logs)
+        relocated = self.home / '移动 后的程序目录'
+        shutil.copytree(self.ytd.parent, relocated)
+        self.ytd = relocated / 'ytd'
+        (self.cwd / '输入.mp4').touch()
+        report, _ = self.invoke('clip', '输入.mp4', '--start', '0', '--end', '2', '-o', '片段.mp4')
+        self.assertEqual(Path(report['video_path']).read_bytes(), b'fixture clip')
+
+    def test_bootstrap_checksum_failure_preserves_prior_config_and_retries(self):
+        self.config.parent.mkdir(parents=True)
+        old = b'[setup]\nsetup_completed=1\n[custom]\nkeep=1\n[runtime]\npython=/prior/python\n'
+        self.config.write_bytes(old)
+        source = self.python_asset
+        original = source.read_bytes()
+        self.addCleanup(source.write_bytes, original)
+        source.write_bytes(b'corrupted')
+        error, _ = self.invoke('setup', '--yes', status=1)
+        self.assertIn('SHA-256', error)
+        self.assertEqual(self.config.read_bytes(), old)
+        self.assertFalse((self.data / 'runtime/python/fixture').exists())
+        source.write_bytes(original)
+        self.invoke('setup', '--yes')
+        self.assertEqual(self.read_config()['custom']['keep'], '1')
+        self.assertNotEqual(self.read_config()['runtime']['python'], '/prior/python')
+
+    def test_tool_checksum_failure_keeps_prepared_components(self):
+        source = self.tool_assets[-1]
+        original = source.read_bytes()
+        self.addCleanup(source.write_bytes, original)
+        source.write_bytes(b'corrupted')
+        message, logs = self.invoke('setup', '--yes', status=1)
+        self.assertIn('SHA-256', message)
+        self.assertIn('下载并验证独立 Python', logs)
+        self.assertFalse(self.config.exists())
+        self.assertTrue((self.data / 'runtime/ffmpeg/fixture/bin/ffmpeg').is_file())
+        source.write_bytes(original)
+        _, logs = self.invoke('setup', '--yes')
+        self.assertIn('下载并验证 node', logs)
+        for provided in ('Python', 'ffmpeg', 'yt-dlp', 'python-dotenv'):
+            self.assertNotIn('下载并验证 ' + provided, logs)
+        self.assertEqual(self.read_config()['setup']['setup_completed'], '1')
+
+    def test_launch_forwards_unknown_commands_exactly_without_probes(self):
+        self.config.parent.mkdir(parents=True)
+        capture = self.home / 'captured.json'
+        mock = executable(self.bin / '保存 的解释器', f'''import json, os, sys
+from pathlib import Path
+from sys import argv
+Path({str(capture)!r}).write_text(json.dumps([argv[1:], os.getcwd(), os.getenv('PATH')]))
+print('passthrough stdout')
+print('passthrough stderr', file=sys.stderr)
+sys.exit(23)
+''')
+        self.config.write_text(f'[setup]\nsetup_completed=1\n[runtime]\npython={mock}\n', encoding='utf-8')
+        args = ['future-command', '', '中文 目录', 'quote"inside', 'backslash\\', '--', '--help']
+        result = self.invoke(*args, status=23, machine=False)
+        self.assertEqual(result.stdout, 'passthrough stdout\n')
+        self.assertEqual(result.stderr, 'passthrough stderr\n')
+        forwarded, cwd, path = json.loads(capture.read_text(encoding='utf-8'))
+        self.assertEqual(forwarded[:3], ['-B', '-X', 'utf8'])
+        self.assertTrue(forwarded[3].endswith('/scripts/ytd_cli.py'))
+        self.assertEqual(forwarded[4:], args)
+        self.assertEqual(cwd, str(self.cwd))
+        self.assertEqual(path, str(self.bin))
+
+
+if __name__ == '__main__':
+    unittest.main(verbosity=2)

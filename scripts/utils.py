@@ -6,9 +6,43 @@
 
 import re
 import os
+import subprocess
+import sys
 from pathlib import Path
 from datetime import datetime
 from urllib.parse import parse_qs, urlparse
+
+
+class DependencyError(RuntimeError):
+    pass
+
+
+def runtime_python_flags():
+    """子进程沿用启动器的库加载策略；系统 Python 不屏蔽用户安装的库。"""
+    flags = ['-B', '-X', 'utf8']
+    if sys.flags.ignore_environment:
+        flags.append('-E')
+    if sys.flags.no_user_site:
+        flags.append('-s')
+    return flags
+
+
+def runtime_tool(name, fallback):
+    """Use the configured tool without checking it or searching PATH."""
+    if os.getenv('YTD_NATIVE_RUNTIME') == '1':
+        path = os.getenv('YTD_RUNTIME_' + name, '')
+        if not os.path.isabs(path):
+            raise DependencyError(f'运行配置未记录 {fallback} 的绝对路径')
+        return path
+    return fallback
+
+
+def run_tool(command, **kwargs):
+    """Report a missing executable only after the requested operation failed."""
+    try:
+        return subprocess.run(command, **kwargs)
+    except FileNotFoundError as exc:
+        raise DependencyError(f'无法启动 {command[0]}：{exc}') from exc
 
 
 def time_to_seconds(time_str: str) -> float:

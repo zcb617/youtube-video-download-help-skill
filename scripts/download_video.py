@@ -22,6 +22,10 @@ if sys.argv[1:] != ['--x-workspace'] and os.getenv('PYTHON_DOTENV_DISABLED') != 
     load_dotenv(dotenv_path=env_path)
 
 from utils import (
+    DependencyError,
+    runtime_python_flags,
+    runtime_tool,
+    run_tool,
     classify_youtube_url,
     ensure_directory,
     format_file_size,
@@ -149,15 +153,20 @@ def _append_po_token_args(command: list, enabled: bool) -> list:
     return command
 
 
+def _node_runtime():
+    node = runtime_tool('NODE', 'node')
+    return f'node:{node}' if os.path.isabs(node) else node
+
+
 def build_info_command(url: str, no_po_token: bool = False,
                        ignore_config: bool = False,
                        use_po_token: bool = None) -> list:
     """构造单视频元数据查询命令。"""
-    command = ['yt-dlp', '--simulate', '--no-playlist', '--dump-single-json',
+    command = [runtime_tool('YT_DLP', 'yt-dlp'), '--simulate', '--no-playlist', '--dump-single-json',
                '--no-warnings']
     youtube = is_youtube_url(url)
     if youtube:
-        command.extend(['--no-js-runtimes', '--js-runtimes', 'node'])
+        command.extend(['--no-js-runtimes', '--js-runtimes', _node_runtime()])
     _append_common_args(command, ignore_config=ignore_config)
 
     if youtube:
@@ -181,7 +190,7 @@ def fetch_video_info(url: str, no_po_token: bool = False,
     require_video_url(url)
     url = url.strip()
 
-    result = subprocess.run(
+    result = run_tool(
         build_info_command(url, no_po_token=no_po_token,
                            ignore_config=ignore_config),
         capture_output=True,
@@ -205,9 +214,16 @@ def build_download_command(url: str, output_template: str,
     """构造下载命令，便于复用和单测验证配置注入。"""
     max_height = get_max_video_height()
     youtube = is_youtube_url(url)
-    command = ['yt-dlp', '--no-playlist']
+    command = [runtime_tool('YT_DLP', 'yt-dlp'), '--no-playlist']
     if youtube:
-        command.extend(['--no-js-runtimes', '--js-runtimes', 'node'])
+        command.extend(['--no-js-runtimes', '--js-runtimes', _node_runtime()])
+    if os.getenv('YTD_NATIVE_RUNTIME') == '1':
+        ffmpeg = Path(runtime_tool('FFMPEG', 'ffmpeg'))
+        ffprobe = Path(runtime_tool('FFPROBE', 'ffprobe'))
+        if ffmpeg.parent == ffprobe.parent:
+            command.extend(['--ffmpeg-location', str(ffmpeg)])
+        # yt-dlp accepts one location, not a separate path for each tool.
+        # When installed in different directories its internal lookup uses PATH.
     _append_common_args(command, ignore_config=ignore_config)
     if youtube:
         _append_po_token_args(command, use_po_token)
@@ -247,17 +263,17 @@ def build_channel_list_command(url: str, limit: int,
     if limit <= 0:
         raise ValueError("--limit 必须是正整数")
 
-    return _append_common_args(
-        ['yt-dlp', '--simulate', '--flat-playlist', '--playlist-end', str(limit),
-         '--dump-json', '--no-warnings'],
-        ignore_config=ignore_config,
-    ) + [url]
+    command = [runtime_tool('YT_DLP', 'yt-dlp'), '--simulate', '--flat-playlist', '--playlist-end', str(limit),
+               '--dump-json', '--no-warnings']
+    if os.getenv('YTD_NATIVE_RUNTIME') == '1':
+        command.extend(['--no-js-runtimes', '--js-runtimes', _node_runtime()])
+    return _append_common_args(command, ignore_config=ignore_config) + [url]
 
 
 def enumerate_videos(url: str, limit: int, ignore_config: bool = False) -> dict:
     """用 flat-playlist 枚举频道或播放列表中的视频条目。"""
     command = build_channel_list_command(url, limit, ignore_config=ignore_config)
-    result = subprocess.run(command, capture_output=True, text=True)
+    result = run_tool(command, capture_output=True, text=True)
     if result.returncode != 0:
         raise RuntimeError(f"枚举视频失败: {sanitize_sensitive_text(result.stderr.strip())}")
 
@@ -376,7 +392,7 @@ def download_video(url: str, output_dir: str = None,
         print("   ⚠️  PO Token 服务未运行，尝试其他方式...")
 
     print("\n📊 获取视频信息...")
-    info_result = subprocess.run(
+    info_result = run_tool(
         build_info_command(url, no_po_token=no_po_token,
                            ignore_config=ignore_config,
                            use_po_token=use_po_token),
@@ -416,7 +432,7 @@ def download_video(url: str, output_dir: str = None,
         cookies_path=cookies_path, ignore_config=ignore_config,
         download_subtitles=download_subtitles,
     )
-    download_result = subprocess.run(download_cmd, capture_output=True, text=True)
+    download_result = run_tool(download_cmd, capture_output=True, text=True)
     if download_result.returncode != 0:
         safe_stderr = sanitize_sensitive_text(download_result.stderr or '').strip()
         detail = f": {safe_stderr}" if safe_stderr else ''
@@ -486,23 +502,30 @@ def generate_subtitle_with_whisper(video_path: str, output_dir: Path,
     """准备和转写使用同一模型；下载模型不计入转写时限。"""
     try:
         whisper_script = Path(__file__).parent / 'whisper_gpu.py'
-        if not whisper_script.exists():
+        if allow_install and not whisper_script.exists():
             print("   ⚠️  whisper_gpu.py 脚本不存在，跳过自动生成字幕")
             return None
 
         video_name = Path(video_path).stem
         output_path = output_dir / f'{video_name}.whisper.vtt'
-        whisper = [sys.executable, str(whisper_script)]
+        whisper = [sys.executable]
+        if os.getenv('YTD_NATIVE_RUNTIME') == '1':
+            whisper.extend(runtime_python_flags())
+        whisper.append(str(whisper_script))
+        if not allow_install:
+            whisper.append('--no-install')
         if model:
             whisper.extend(['--model-path' if Path(model).is_absolute() else '--model', model])
         if not local_only:
             print("   🤖 正在检查本地 Whisper 模型，缺失时才下载...")
             prepare = whisper + ['--prepare-model', '--source', source]
-            if not allow_install:
-                prepare.append('--no-install')
             prepared = subprocess.run(prepare, capture_output=True, text=True)
             if prepared.returncode:
-                print(f"   ⚠️  Whisper 模型准备失败: {sanitize_sensitive_text(prepared.stderr.strip())}")
+                detail = sanitize_sensitive_text(prepared.stderr.strip() or prepared.stdout.strip())
+                if not allow_install:
+                    error = DependencyError if prepared.returncode == 3 else RuntimeError
+                    raise error(f'模型 {model} 准备失败：{detail}；视频已保存：{video_path}')
+                print(f"   ⚠️  Whisper 模型准备失败: {detail}")
                 return None
 
         command = whisper + [video_path, '--local-only', '-o', str(output_path)]
@@ -517,9 +540,15 @@ def generate_subtitle_with_whisper(video_path: str, output_dir: Path,
         )
         if result.returncode == 0 and output_path.exists():
             return str(output_path)
+        if not allow_install:
+            error = DependencyError if result.returncode == 3 else RuntimeError
+            detail = sanitize_sensitive_text(result.stderr.strip() or result.stdout.strip())
+            raise error(f'语音转写未生成字幕：{detail}；视频已保存：{video_path}')
         print(f"   ⚠️  Whisper 生成失败: {sanitize_sensitive_text(result.stderr)}")
         return None
     except Exception as exc:
+        if not allow_install:
+            raise
         print(f"   ⚠️  Whisper 生成出错: {sanitize_sensitive_text(str(exc))}")
         return None
 

@@ -1,0 +1,21 @@
+{
+  "minimum": {"python": "3.10", "yt_dlp": "2025.11.12", "ffmpeg": "4.4", "ffprobe": "4.4", "node": "22"},
+  "linux": {
+    "python": {"version": "3.12.16-20261215", "entry": "python/bin/python3", "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-x86_64-unknown-linux-gnu-install_only.tar.gz", "sha256": "bcf13b51a5db1de95ae4e72498c0d46f14dd79a7fee55b58cb7f4166687b9093"},
+    "yt_dlp": {"version": "2026.12.12", "entry": "yt-dlp", "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp_linux", "sha256": "57fb976d662123be366065e364f0f4a8924007c2988c7b1ca3b309201333cc7a"},
+    "ffmpeg": {"version": "8.1.4-c9f829d653", "entry": "bin/ffmpeg", "ffprobe": "bin/ffprobe", "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-28-13-27/ffmpeg-n8.1.4-54-gc9f829d653-linux64-gpl-8.1.tar.xz", "sha256": "36c52e9476011fc7488035ac39f7586d8214e2a33df3d25737075cad9927f339"},
+    "node": {"version": "22.24.0", "entry": "bin/node", "url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-linux-x64.tar.gz", "sha256": "041b90ba23e6cdf953295aa9eb437e4eba1e161eb492d52b63c1860ae428a463"}
+  },
+  "windows": {
+    "python": {"version": "3.12.16-20261215", "entry": "python/python.exe", "url": "https://github.com/astral-sh/python-build-standalone/releases/download/20261215/cpython-3.12.16%2B20261215-x86_64-pc-windows-msvc-install_only.tar.gz", "sha256": "b5bd28026facbca690b9bd546d98e638a1fa9351298de0896f0d31073c4e7a81"},
+    "yt_dlp": {"version": "2026.12.12", "entry": "yt-dlp.exe", "url": "https://github.com/yt-dlp/yt-dlp/releases/download/2026.12.12/yt-dlp.exe", "sha256": "4ecf269cf8d492df9a1e5c8b52658a2b531bb18cb7739045229707fa3d8c76b6"},
+    "ffmpeg": {"version": "8.1.4-c9f829d653", "entry": "bin/ffmpeg.exe", "ffprobe": "bin/ffprobe.exe", "url": "https://github.com/FFmpeg-Builds/FFmpeg-Builds/releases/download/autobuild-2026-12-28-13-27/ffmpeg-n8.1.4-54-gc9f829d653-win64-gpl-8.1.zip", "sha256": "c01ee31c603e3793d9ac1f4f1a55b1d41e0b37f8f1802a8907d3d707f57b437a"},
+    "node": {"version": "22.24.0", "entry": "node.exe", "url": "https://nodejs.org/dist/v22.24.0/node-v22.24.0-win-x64.zip", "sha256": "4263b6f719b291ceec663d4416100e745429f3981e76eb97d362409e635e3366"}
+  },
+  "wheels": {
+    "pip": {"entry": "pip-25.3-py3-none-any.whl", "url": "https://files.pythonhosted.org/packages/44/3c/d717024885424591d5376220b5e836c2d5293ce2011523c9de23ff7bf068/pip-25.3-py3-none-any.whl", "sha256": "9655943313a94722b7774661c21049070f6bbb0a1516bf02f7c8d5d9201514cd"},
+    "python-dotenv": {"entry": "python_dotenv-1.2.1-py3-none-any.whl", "url": "https://files.pythonhosted.org/packages/14/1b/a298b06749107c305e1fe0f814c6c74aea7b2f1e10989cb30f544a1b3253/python_dotenv-1.2.1-py3-none-any.whl", "sha256": "b81ee9561e9ca4004139c6cbba3a238c32b03e4894671e181b671e8cb8425d61"},
+    "faster-whisper": {"entry": "faster_whisper-1.2.1-py3-none-any.whl", "url": "https://files.pythonhosted.org/packages/05/99/49ee85903dee060d9f08297b4a342e5e0bcfca2f027a07b4ee0a38ab13f9/faster_whisper-1.2.1-py3-none-any.whl", "sha256": "79a66ad50688c0b794dd501dc340a736992a6342f7f95e5811be60b5224a26a7"},
+    "modelscope": {"entry": "modelscope-1.33.0-py3-none-any.whl", "url": "https://files.pythonhosted.org/packages/86/05/63f01821681b2be5d1739b4aad7b186c28d4ead2c5c99a9fc4aa53c13c19/modelscope-1.33.0-py3-none-any.whl", "sha256": "d9bdd566303f813d762e133410007eaf1b78f065c871228ab38640919b707489"}
+  }
+}

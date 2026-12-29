@@ -156,6 +156,27 @@ ytd transcribe input.mp4 --model base -o input.vtt
 - 剪辑和字幕提取均接受秒数或 `HH:MM:SS`，支持小数秒。提取时按片段起点重新计时。合并按顺序配对，条数不等时截断至较短一侧并发出警告。请使用新的输出文件名，已有目标文件可能被覆盖。
 - 任何命令都可加 `--json`。标准输出只有一个对象：成功为 `{"ok":true,"data":{...}}`，失败为 `{"ok":false,"error":{"code":"...","message":"..."}}`。日志在标准错误，调用方不要合并两路输出。退出码：`0` 成功、`1` 执行失败、`2` 参数错误、`3` 缺少依赖。`doctor` 成功表示检查完成，按 `data.features` 判断具体功能，`setup` 的自动安装计划见 `data.plan`。
 
+### 构建和验证原生启动器（Linux / Windows x64）
+
+源码的 `./ytd` 仍用于开发。下面构建的是第二阶段原生入口，不会生成安装包：
+
+```bash
+# Linux：构建机需 CMake 3.18+、C++17、Python 3.10+，以及 libcurl、libarchive、OpenSSL 的开发文件。
+cmake -S . -B build/native -DCMAKE_BUILD_TYPE=Release
+cmake --build build/native --parallel
+ctest --test-dir build/native --output-on-failure
+build/native/runtime/ytd version --json
+build/native/runtime/ytd setup        # 只看计划，不下载或写配置
+build/native/runtime/ytd setup --yes  # 确认后，才在当前用户目录补齐基础依赖
+```
+
+Windows 在 x64 的 Visual Studio 构建环境中执行 `cmake -S . -B build/native -A x64`，再执行 `cmake --build build/native --config Release`。入口为 `build\native\runtime\ytd.exe`。移动开发产物时，保留 `runtime` 目录内的 `scripts/` 和 `VERSION` 与入口相邻。
+
+- 构建后的入口查看帮助、版本和安装预览时不需要 Python。Linux 使用系统的 HTTPS 下载、解压和校验库（libcurl、libarchive、OpenSSL）；Windows 使用系统组件，独立 Python 解压需要 Windows 10 1803 或更新系统自带的 `tar.exe`。
+- `setup --yes` 只优先复用当前命令搜索路径（`PATH`）中合格的工具。找不到时，优先复用之前已准备的自管组件，再下载缺失项。下载版本、来源和 SHA-256 校验值见 [依赖清单](native/dependencies.json)。基础安装不下载语音组件或模型。Linux 配置默认写到 `~/.config/ytd/config.ini`，Windows 写到 `%APPDATA%\ytd\config.ini`。
+- 原生入口未完成配置时，业务命令直接提示 `ytd setup --yes` 并退出，退出码为 `3`。以后按已记录的路径直接运行，不重新检查或自动补装；可用 `ytd doctor --json` 诊断，或重新运行 `ytd setup --yes` 修复。详细规则见 [打包方案](PACKAGING.md#c-启动入口与-python-分工)。
+- Linux 原生测试通过 CTest 使用临时用户目录、受控的 `PATH` 和本地安装源，不下载模型。另可运行 `python3 -m pytest -q` 和 `python3 tools/release.py check` 验证源码入口和版本规则。
+
 ### 复用已有的语音模型
 
 按模型名转写时，先查 Hugging Face，再查魔搭（ModelScope）。找到所需文件就直接读取，不复制到 ytd 目录。即使指定了下载源，也会先查两边。只需使用魔搭已有权重时，不必安装魔搭下载组件。

@@ -161,7 +161,7 @@ def normalize_language(language: Optional[str]) -> Optional[str]:
 def transcribe(video_path: str, output_path: str, device: str, gpu_index: int,
                model_size: str = 'large', language: Optional[str] = 'auto',
                transcript_report: Optional[str] = None, *, local_only: bool = False,
-               source: str = 'huggingface') -> bool:
+               source: str = 'huggingface', raise_errors: bool = False) -> bool:
     """执行转录；机器调用的报告只在完整迭代后生成，不隐式安装组件。"""
     if not local_only and transcript_report is None and not check_and_install_whisper():
         return False
@@ -169,6 +169,8 @@ def transcribe(video_path: str, output_path: str, device: str, gpu_index: int,
     try:
         from faster_whisper import WhisperModel
     except ImportError:
+        if raise_errors:
+            raise
         print("❌ faster_whisper 导入失败")
         return False
 
@@ -223,6 +225,8 @@ def transcribe(video_path: str, output_path: str, device: str, gpu_index: int,
         return True
 
     except Exception as e:
+        if raise_errors:
+            raise
         print(f"❌ 转录失败: {e}")
         return False
 
@@ -281,6 +285,9 @@ def main():
         try:
             prepare_model(args.model, source=args.source)
         except ImportError as exc:
+            if args.no_install:
+                print(f'❌ 模型依赖不可用: {exc}', file=sys.stderr)
+                sys.exit(3)
             sys.exit(f'❌ 模型依赖不可用: {exc}')
         except Exception as exc:
             sys.exit(f'❌ 模型准备失败: {exc}')
@@ -316,9 +323,15 @@ def main():
         device, gpu_index = select_best_gpu(args.gpu, args.min_memory)
 
     # 执行转录
-    success = transcribe(args.video, output_path, device, gpu_index,
-                        args.model, language, transcript_report=args.transcript_report,
-                        local_only=args.local_only, source=args.source)
+    try:
+        success = transcribe(args.video, output_path, device, gpu_index,
+                             args.model, language, transcript_report=args.transcript_report,
+                             local_only=args.local_only, source=args.source, raise_errors=args.no_install)
+    except ImportError as exc:
+        print(f'❌ 转写依赖不可用: {exc}', file=sys.stderr)
+        sys.exit(3)
+    except Exception as exc:
+        sys.exit(f'❌ 转录失败: {exc}')
 
     sys.exit(0 if success else 1)
 

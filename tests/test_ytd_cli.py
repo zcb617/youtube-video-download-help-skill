@@ -168,7 +168,14 @@ class WhisperModel:
         (self.cwd / 'sample').touch()
         (self.cwd / 'sub').touch()
         self.invoke('clip', 'sample', '--start', '0', '--end', '2', '-o', 'out', '--json', status=3)
-        self.executable('ffmpeg', "print(' ... ass V->V Render ASS subtitles')")
+        self.executable('ffmpeg', """import sys
+if '-filters' in sys.argv:
+    print(' ... ass V->V Render ASS subtitles')
+elif '-version' in sys.argv:
+    print('ffmpeg version 8.1')
+else:
+    sys.exit("No such filter: 'subtitles'")
+""")
         self.assertIn('libass', self.invoke('subtitle', 'burn', 'sample', 'sub', '-o', 'out', '--json', status=3))
         features = self.invoke('doctor', '--json')['features']
         self.assertTrue(features['clip'])

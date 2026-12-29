@@ -13,7 +13,7 @@ import platform
 from pathlib import Path
 from typing import Dict, Optional
 
-from utils import format_file_size
+from utils import DependencyError, format_file_size, run_tool
 
 
 def detect_ffmpeg_variant() -> Dict:
@@ -311,7 +311,7 @@ def burn_subtitles(
         print(f"   命令: {' '.join(cmd)}")
 
         # 执行 FFmpeg
-        result = subprocess.run(
+        result = run_tool(
             cmd,
             capture_output=True,
             text=True
@@ -320,7 +320,10 @@ def burn_subtitles(
         if result.returncode != 0:
             print(f"\n❌ FFmpeg 执行失败:")
             print(result.stderr)
-            raise RuntimeError(f"FFmpeg failed with return code {result.returncode}")
+            detail = result.stderr.strip()
+            if "no such filter" in detail.lower() and 'subtitles' in detail.lower():
+                raise DependencyError(f'烧录需要带 subtitles 滤镜的 FFmpeg（libass）：{detail}')
+            raise RuntimeError(f"FFmpeg failed with return code {result.returncode}: {detail}")
 
         # 验证输出文件
         if not Path(temp_output).exists():

@@ -1,26 +1,19 @@
 """按需检查依赖。只有 setup --yes 可以安装组件；下载时可显式启用缺字幕自动转写。"""
 import os
 import platform
-import shutil
 import subprocess
 import sys
 from importlib import metadata
 
 from burn_subtitles import check_libass_support
+from utils import DependencyError, runtime_tool
 from whisper_cache import MODEL_SIZES, find_cached_model
 
 
-class DependencyError(RuntimeError):
-    pass
-
-
-def ffmpeg_path(burn=False):
-    path = shutil.which(os.getenv('FFMPEG_PATH') or 'ffmpeg')
-    if not path:
-        raise DependencyError('找不到 FFmpeg，请安装或配置 FFMPEG_PATH')
-    if burn and not check_libass_support(path):
-        raise DependencyError('烧录需要带 subtitles 滤镜的 FFmpeg（libass）')
-    return path
+def ffmpeg_path():
+    if os.getenv('YTD_NATIVE_RUNTIME') == '1':
+        return runtime_tool('FFMPEG', 'ffmpeg')
+    return os.getenv('FFMPEG_PATH') or 'ffmpeg'
 
 
 def local_model(name):
@@ -50,7 +43,7 @@ def _package(name):
         return None
 
 
-def doctor(model):
+def doctor(model, *, tool_checks=None, libraries=None, probe_service=True):
     checks = {}
 
     def check(name, version, hint='', available=None):
@@ -58,24 +51,33 @@ def doctor(model):
         checks[name] = {'available': ready, 'version': version, 'hint': '' if ready else hint}
         return ready
 
+    def package(name):
+        return _package(name) if libraries is None else libraries.get(name)
+
     check('python', platform.python_version())
-    dotenv = check('python-dotenv', _package('python-dotenv'), '运行 ytd setup --yes')
-    downloader = check('yt-dlp', _version('yt-dlp', '--version'), '运行 ytd setup --yes，确认安装目录在 PATH 中')
-    executable = os.getenv('FFMPEG_PATH') or 'ffmpeg'
-    ffmpeg = check('ffmpeg', _version(executable, '-version'), '安装 FFmpeg 或设置 FFMPEG_PATH')
-    burn = check('subtitles', None, '安装带 libass 的 FFmpeg', ffmpeg and check_libass_support(executable))
-    node = _version('node', '--version')
-    major = (node or '').lstrip('v').split('.')[0]
-    check('node', node, '按需安装 Node.js 20+（YouTube 验证）', major.isdigit() and int(major) >= 20)
-    check('bgutil-ytdlp-pot-provider', _package('bgutil-ytdlp-pot-provider'), '可选：详见 README.zh-CN.md 的验证服务说明')
+    dotenv = check('python-dotenv', package('python-dotenv'), '运行 ytd setup --yes')
+    if tool_checks is None:
+        downloader = check('yt-dlp', _version('yt-dlp', '--version'), '运行 ytd setup --yes，确认安装目录在 PATH 中')
+        executable = os.getenv('FFMPEG_PATH') or 'ffmpeg'
+        ffmpeg = check('ffmpeg', _version(executable, '-version'), '安装 FFmpeg 或设置 FFMPEG_PATH')
+        burn = check('subtitles', None, '安装带 libass 的 FFmpeg', ffmpeg and check_libass_support(executable))
+        node = _version('node', '--version')
+        major = (node or '').lstrip('v').split('.')[0]
+        check('node', node, '按需安装 Node.js 20+（YouTube 验证）', major.isdigit() and int(major) >= 20)
+    else:
+        checks.update(tool_checks)
+        downloader = checks['yt-dlp']['available']
+        ffmpeg = checks['ffmpeg']['available']
+        burn = checks['subtitles']['available']
+    check('bgutil-ytdlp-pot-provider', package('bgutil-ytdlp-pot-provider'), '可选：详见 README.zh-CN.md 的验证服务说明')
     running = False
-    if dotenv and os.getenv('PO_TOKEN_ENABLED', 'true').lower() == 'true':
+    if probe_service and dotenv and os.getenv('PO_TOKEN_ENABLED', 'true').lower() == 'true':
         from download_video import check_po_token_server
         running = check_po_token_server(os.getenv('PO_TOKEN_PROVIDER_URL', 'http://127.0.0.1:4416'))
     check('po-token', None, '验证服务未启用或未运行，按需运行 start_po_token_service.sh', running)
     hint = f'运行 ytd setup --model {model} --yes' if model in MODEL_SIZES else '需要安装 faster-whisper'
-    whisper = check('faster-whisper', _package('faster-whisper'), hint)
-    check('modelscope', _package('modelscope'), '仅从魔搭下载新模型时需要')
+    whisper = check('faster-whisper', package('faster-whisper'), hint)
+    check('modelscope', package('modelscope'), '仅从魔搭下载新模型时需要')
     try:
         cached = find_cached_model(model)
     except (RuntimeError, ValueError) as exc:

@@ -2,13 +2,11 @@
 import argparse
 import contextlib
 import io
-from importlib.util import find_spec
 import json
 import math
 import os
 from pathlib import Path
 import re
-import shutil
 import sys
 
 from utils import classify_youtube_url, time_to_seconds
@@ -159,8 +157,6 @@ def remote(args):
         backend.require_video_url(url)
     if args.command == 'download':
         validate_download_options(args)
-    if not shutil.which('yt-dlp'):
-        raise DependencyError('缺少 yt-dlp，请运行 ytd setup')
     if args.command == 'list':
         return backend.enumerate_videos(url, args.limit, ignore_config=True)
     if args.command == 'info':
@@ -170,9 +166,7 @@ def remote(args):
         # 只有视频下载成功且没有现成字幕时，才检查转写依赖。
         model = selected_model(args)
         if args.local_only or args.model_path:
-            local_model(model)
-        elif find_spec('faster_whisper') is None:
-            raise DependencyError(f'缺少语音识别组件，请运行 ytd setup --model {model}；视频已保存：{video_path}')
+            model = str(local_model(model))
         path = backend.generate_subtitle_with_whisper(
             video_path, output_dir, model=model, language=args.language,
             cpu=args.cpu or os.getenv('WHISPER_FORCE_CPU', '').lower() == 'true',
@@ -210,7 +204,7 @@ def merge(args):
 
 def burn(args):
     from burn_subtitles import burn_subtitles
-    path = burn_subtitles(args.input, args.second, args.output, ffmpeg_path(burn=True))
+    path = burn_subtitles(args.input, args.second, args.output, ffmpeg_path())
     return {'video_path': path}
 
 
@@ -225,7 +219,7 @@ def transcribe(args):
         device, index = whisper_gpu.select_best_gpu(min_memory_mb=int(os.getenv('WHISPER_MIN_MEMORY', '4096')))
     args.output.parent.mkdir(parents=True, exist_ok=True)
     if not whisper_gpu.transcribe(str(args.input), str(args.output), device, index,
-                                  str(directory), language, local_only=True):
+                                  str(directory), language, local_only=True, raise_errors=True):
         raise RuntimeError('语音转写失败，详见标准错误')
     return {'subtitle_path': str(args.output), 'model': model, 'device': device}
 
@@ -233,13 +227,14 @@ def transcribe(args):
 def execute(args):
     if args.command == 'version':
         return args.handler(args)
-    try:
-        from dotenv import load_dotenv
-    except ImportError:
-        pass  # 不依赖配置文件的本地命令无需安装 python-dotenv。
-    else:
-        if os.getenv('PYTHON_DOTENV_DISABLED') != '1':
-            load_dotenv(Path(__file__).resolve().parents[1] / '.env')
+    dotenv = Path(__file__).resolve().parents[1] / '.env'
+    if os.getenv('PYTHON_DOTENV_DISABLED') != '1' and dotenv.is_file():
+        try:
+            from dotenv import load_dotenv
+        except ImportError:
+            pass  # 无须加载 .env 的本地操作仍可运行。
+        else:
+            load_dotenv(dotenv)
     if hasattr(args, 'start') and args.start >= args.end:
         raise ValueError('--end 必须大于 --start')
     if hasattr(args, 'input'):
@@ -334,3 +329,7 @@ def main(argv=None):
         else:
             print(f'错误：{message}', file=sys.stderr)
         return status
+
+
+if __name__ == '__main__':
+    sys.exit(main())

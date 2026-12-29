@@ -6,11 +6,11 @@
 
 import sys
 import shutil
-import subprocess
 from pathlib import Path
 from typing import Union
 
 from utils import (
+    run_tool,
     time_to_seconds,
     seconds_to_time,
     format_file_size,
@@ -98,7 +98,7 @@ def clip_video(
     print(f"   执行 FFmpeg...")
 
     # 执行 FFmpeg
-    result = subprocess.run(
+    result = run_tool(
         cmd,
         capture_output=True,
         text=True
@@ -107,7 +107,7 @@ def clip_video(
     if result.returncode != 0:
         print(f"\n❌ FFmpeg 执行失败:")
         print(result.stderr)
-        raise RuntimeError(f"FFmpeg failed with return code {result.returncode}")
+        raise RuntimeError(f"FFmpeg failed with return code {result.returncode}: {result.stderr.strip()}")
 
     # 验证输出文件
     if not output_path.exists():
