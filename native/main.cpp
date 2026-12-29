@@ -519,6 +519,9 @@ int main_impl(const Args &args) {
             if (fallback_help) return help_result(machine, fallback_help);
             return failure(machine, 3, setup_hint);
         }
+#ifndef _WIN32
+        if (!help && !mode.empty()) check_update(machine);
+#endif
         auto python = utf8_path(config.get("runtime", "python"));
         if (!python.is_absolute()) return failure(machine, 1, "配置中的 runtime.python 不是绝对路径");
         Environment changes{{"YTD_NATIVE_RUNTIME", "1"}};

@@ -154,7 +154,9 @@ cd ytd-*-linux-amd64*/
 
 ### 手动检查与更新（Linux amd64）
 
-只在主动执行 `update` 时查询 GitHub 最新发布。没有后台检查，不依赖 Python 或 `setup`。解压版将下面的 `ytd` 换成 `./ytd`。
+手动执行 `update` 随时查询 GitHub 最新发布，不依赖 Python 或 `setup`。解压版将下面的 `ytd` 换成 `./ytd`。
+
+**[新版本提醒](CLI_ROADMAP.md#业务命令的新版本提醒)**：从 0.1.3 起，DEB 和解压版在执行业务命令时按本地日期每天最多自动联网检查一次，不等待网络，不自动下载安装包。检查结果保存在 `~/.cache/ytd/update.ini`。首次检查没有结果时，下次执行再提醒；有新版时每次都提醒，`--json` 不附加提醒。手动 `ytd update --check` 不受次数限制，成功后刷新缓存。
 
 ```bash
 ytd update --check         # 只检查，不下载安装包

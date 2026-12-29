@@ -10,7 +10,9 @@ import sys
 import sysconfig
 import tarfile
 import tempfile
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 import zipfile
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -463,6 +465,93 @@ print({json.dumps({'ok': True, 'data': info})!r})
                                              {'name': package.name.replace('amd64', 'arm64'), 'size': 1}])
         return package
 
+    def reminder_fixture(self, kind='tar.gz'):
+        self.update_fixture(kind)
+        self.cache = self.home / '.cache/ytd/update.ini'
+        self.requests = self.release / 'requests.log'
+        self.config.parent.mkdir(parents=True)
+        self.config.write_text(f'[setup]\nsetup_completed=1\n[runtime]\npython={sys.executable}\n')
+        (self.cwd / 'en.srt').write_text('1\n00:00:00,000 --> 00:00:01,000\nHello\n\n')
+        (self.cwd / 'zh.srt').write_text('1\n00:00:00,000 --> 00:00:01,000\n你好\n\n')
+        self.merge = ('subtitle', 'merge', 'en.srt', 'zh.srt', '-o', 'both.srt')
+        self.today = time.strftime('%Y-%m-%d')
+
+    def wait_until(self, condition):
+        deadline = time.monotonic() + 5
+        while not condition():
+            if time.monotonic() >= deadline:
+                self.fail('等待异步版本检查超时')
+            time.sleep(0.02)
+
+    def test_daily_reminder_and_manual_refresh(self):
+        self.reminder_fixture()
+        original = self.config.read_bytes()
+        self.invoke('subtitle', 'merge', '--help', machine=False)
+        self.invoke('version', machine=False)
+        self.assertFalse(self.cache.exists())
+        package = self.release / 'ytd-65535.10.0-r1-linux-amd64.tar.gz'
+        package.write_bytes(b'not downloaded')
+        self.publish(package, '65535.10.0')
+        self.invoke(*self.merge, machine=False)
+        self.wait_until(lambda: 'latest_version=65535.10.0' in self.cache.read_text())
+        self.assertIn('last_check_date=' + self.today, self.cache.read_text())
+        for _ in range(2):
+            result = self.invoke(*self.merge, machine=False)
+            self.assertIn(f'发现新版本：{self.version} → 65535.10.0', result.stderr)
+            self.assertIn('ytd update', result.stderr)
+            self.assertNotIn('发现新版本', result.stdout)
+        self.assertNotIn('发现新版本', self.invoke(*self.merge)[1])
+        self.assertEqual(self.requests.read_text().splitlines(), ['release.json'])
+        # A manual check always goes online, and can clear a stale reminder.
+        same = self.release / f'ytd-{self.version}-r1-linux-amd64.tar.gz'
+        same.write_bytes(b'same version')
+        self.publish(same, self.version, [{'name': f'ytd_{self.version}-2_amd64.deb', 'size': 1}])
+        self.assertFalse(self.invoke('update', '--check')[0]['available'])
+        self.assertNotIn('发现新版本', self.invoke(*self.merge, machine=False).stderr)
+        self.env['YTD_TEST_DISTRIBUTION'] = 'deb'
+        self.assertIn('(r1) → ' + self.version + ' (r2)', self.invoke(*self.merge, machine=False).stderr)
+        self.assertEqual(self.requests.read_text().splitlines(), ['release.json'] * 2)
+        self.assertEqual(self.config.read_bytes(), original)
+
+    def test_daily_check_does_not_wait_for_network_or_keep_pipes_open(self):
+        self.reminder_fixture('deb')
+        package = self.release / f'ytd_{self.version}-2_amd64.deb'
+        package.write_bytes(b'not downloaded')
+        self.publish(package, self.version)
+        # Block the test fetch at its request log until the business process
+        # has exited and closed both output pipes.
+        os.mkfifo(self.requests)
+        with subprocess.Popen([self.ytd, *self.merge], env=self.env, cwd=self.cwd,
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE) as process:
+            try:
+                out, _ = process.communicate(timeout=5)
+            finally:
+                reader = os.open(self.requests, os.O_RDWR | os.O_NONBLOCK)
+                self.addCleanup(os.close, reader)
+            self.assertEqual(process.returncode, 0)
+            self.assertIn(b'both.srt', out)
+        self.wait_until(lambda: 'latest_revision=2' in self.cache.read_text())
+        self.assertEqual(os.read(reader, 1024), b'release.json\n')
+
+    def test_daily_check_concurrency_failure_and_cache_deletion(self):
+        self.reminder_fixture()
+        self.cache.parent.mkdir(parents=True)
+        self.cache.write_text('[update]\nlast_check_date=2000-01-01\nlatest_version=65535.9.0\nlatest_revision=1\n')
+        # No release.json: a failed request must still count for today.
+        with ThreadPoolExecutor(max_workers=6) as pool:
+            results = list(pool.map(lambda n: self.invoke(*self.merge[:-1], f'{n}.srt', machine=False), range(6)))
+        self.assertTrue(all('字幕' in r.stdout for r in results))
+        self.wait_until(lambda: self.requests.exists() and not list(self.home.glob('.ytd-*')))
+        self.assertIn('last_check_date=' + self.today, self.cache.read_text())
+        self.assertIn('65535.9.0', self.invoke(*self.merge, machine=False).stderr)
+        self.assertEqual(self.requests.read_text().splitlines(), ['release.json'])
+        self.cache.unlink()
+        self.invoke(*self.merge)
+        self.wait_until(lambda: len(self.requests.read_text().splitlines()) == 2 and not list(self.home.glob('.ytd-*')))
+        self.assertNotIn('latest_version', self.cache.read_text())
+        self.assertNotIn('发现新版本', self.invoke(*self.merge, machine=False).stderr)
+        self.assertEqual(self.requests.read_text().splitlines(), ['release.json'] * 2)
+
     def test_update_check_is_explicit_and_does_not_require_setup(self):
         self.assertIn('git pull', self.invoke('update', '--yes')[0]['message'])
         self.assertIn('--check', self.invoke('update', '--help')[0]['text'])
@@ -470,6 +559,7 @@ print({json.dumps({'ok': True, 'data': info})!r})
         self.invoke('update', '--unknown', status=2)
         self.update_fixture()
         self.invoke('info', VIDEO, status=3)
+        self.assertFalse((self.home / '.cache/ytd/update.ini').exists())
         for version, revision, available in [(self.version, 1, False), ('65535.10.0', 1, True), ('0.0.0', 99, False)]:
             package = self.release / f'ytd-{version}-r{revision}-linux-amd64.tar.gz'
             package.write_bytes(b'not downloaded')

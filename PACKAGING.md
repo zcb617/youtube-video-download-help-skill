@@ -76,10 +76,11 @@ C++ 不维护业务命令和参数清单。新增 Python 业务命令不需要�
 如果 setup_completed 不是 1（含文件或属性不存在）：
     提示“请先执行 ytd setup --yes”并退出，退出码为 3
 否则：
+    Linux 安装版和解压版调用独立的 check_update()，读取版本提醒，不等待联网结果
     用 config.ini 中 runtime.python 的绝对路径启动现有 Python CLI，返回实际结果或错误信息
 ```
 
-无论标记是什么值，入口和业务函数都不做依赖预检，不扫描已安装组件、不探测版本、不调用 `doctor` 或 `setup`。实际转写时仍按第 3 节加载模型。
+无论标记是什么值，入口和业务函数都不做依赖预检，不扫描已安装组件、不探测依赖版本、不调用 `doctor` 或 `setup`。实际转写时仍按第 3 节加载模型。
 
 - **未配置**：文件或属性缺失、值为 `0` 或无效时，即使系统已装齐依赖也不进入业务。`--json` 沿用 `MISSING_DEPENDENCY`，将配置提示写入 `error.message`。
 - **已配置**：例如 `setup_completed=1` 后用户删除了 FFmpeg，`ytd clip` 仍直接尝试剪辑。调用失败时返回实际错误，`--json` 将具体原因写入 `error.message`，不能用“请先执行 ytd setup --yes”替换。不得重新扫描、自动安装、重试或重置标记。

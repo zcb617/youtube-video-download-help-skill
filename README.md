@@ -291,7 +291,9 @@ Use `ytd --version` for the product version or `ytd version --json` for the API 
 
 ### Update ytd (Linux amd64)
 
-Updates are manual. Run `ytd update --check` to check GitHub Releases, `ytd update` to confirm installation, or `ytd update --yes` to skip confirmation. With `--json`, installation requires `--yes`. No background checks or Python setup are required. Downloaded packages are checked against `SHA256SUMS`. DEB uses APT; portable builds (`./ytd update`) replace the bundled files in place and roll back on failure. Portable builds require the launcher libraries including JSON-GLib. Source checkouts only suggest `git pull`.
+Installation is always manual. Run `ytd update --check` to check GitHub Releases, `ytd update` to confirm installation, or `ytd update --yes` to skip confirmation. With `--json`, installation requires `--yes`. These commands do not require Python setup. Downloaded packages are checked against `SHA256SUMS`. DEB uses APT; portable builds (`./ytd update`) replace the bundled files in place and roll back on failure. Portable builds require the launcher libraries including JSON-GLib. Source checkouts only suggest `git pull`.
+
+**[Version reminders](CLI_ROADMAP.md#业务命令的新版本提醒) (since 0.1.3):** Regular commands in Linux DEB and portable builds check GitHub asynchronously at most once per local calendar day. Each invocation shows a reminder if the cache (`~/.cache/ytd/update.ini`) lists a newer release. `--json` suppresses reminders. No package is downloaded or installed automatically. Manual `ytd update --check` always checks online and refreshes the cache on success.
 
 ### Download one video by URL
 

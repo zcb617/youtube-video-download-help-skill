@@ -3,6 +3,8 @@
 #include "generated.hpp"
 #include <json-glib/json-glib.h>
 #include <algorithm>
+#include <cerrno>
+#include <ctime>
 #include <fcntl.h>
 #include <fstream>
 #include <iostream>
@@ -10,6 +12,7 @@
 #include <set>
 #include <stdexcept>
 #include <sys/file.h>
+#include <sys/wait.h>
 #include <unistd.h>
 
 namespace {
@@ -22,6 +25,7 @@ void fetch(const fs::path &dest, const std::string &version = "", size_t limit =
 #ifdef YTD_LOCAL_ASSETS
     auto dir = env("YTD_TEST_RELEASE_DIR");
     if (dir.empty()) throw Error("未指定本地测试发布目录");
+    std::ofstream(fs::path(dir) / "requests.log", std::ios::app) << dest.filename().string() << '\n';
     fs::copy_file(fs::path(dir) / dest.filename(), dest);
     (void)version;
     if (fs::file_size(dest) > limit) throw Error("下载文件过大");
@@ -71,10 +75,7 @@ struct Release {
     int revision = 0;
     size_t size = 0;
 };
-Release latest(const fs::path &dir, const std::string &kind) {
-    auto input = dir / "release.json";
-    fetch(input);
-    Document doc(contents(input));
+Release release_for(const Document &doc, const std::string &kind) {
     auto tag = field(doc.object, "tag_name");
     if (tag.empty() || tag.front() != 'v') throw Error("无法识别 GitHub 发布标签");
     Release release;
@@ -237,17 +238,151 @@ void install_portable(const fs::path &package, const Release &release, const fs:
         throw;
     }
 }
+
+struct Installation {
+    std::string kind = generated::distribution;
+    int revision = std::stoi(generated::revision);
+#ifdef YTD_LOCAL_ASSETS
+    Installation() {
+        if (!env("YTD_TEST_RELEASE_DIR").empty()) {
+            kind = env("YTD_TEST_DISTRIBUTION");
+            revision = 1;
+        }
+    }
+#endif
+};
+
+std::string local_date() {
+    std::time_t now = std::time(nullptr);
+    std::tm local{};
+    char date[11];
+    if (!localtime_r(&now, &local) || !std::strftime(date, sizeof(date), "%Y-%m-%d", &local))
+        throw Error("无法读取本地日期");
+    return date;
+}
+
+fs::path cache_file() {
+    fs::path root = g_get_user_cache_dir();
+    if (!root.is_absolute()) throw Error("缓存目录无效");
+    return root / "ytd/update.ini";
+}
+
+struct UpdateCache {
+    std::unique_ptr<GKeyFile, decltype(&g_key_file_free)> ini{g_key_file_new(), g_key_file_free};
+
+    void load(const fs::path &path) {
+        if (fs::is_regular_file(fs::symlink_status(path)) && fs::file_size(path) <= 4096 &&
+            !g_key_file_load_from_file(ini.get(), path.c_str(), G_KEY_FILE_NONE, nullptr))
+            ini.reset(g_key_file_new());
+    }
+    std::string get(const char *key) const {
+        std::unique_ptr<char, decltype(&g_free)> value(g_key_file_get_string(ini.get(), "update", key, nullptr), g_free);
+        return value ? value.get() : "";
+    }
+    void set(const char *key, const std::string &value) {
+        g_key_file_set_string(ini.get(), "update", key, value.c_str());
+    }
+    void save(const fs::path &path) const {
+        if (!g_key_file_save_to_file(ini.get(), path.c_str(), nullptr)) throw Error("无法保存版本缓存");
+    }
+    void remind(const Installation &installed) const {
+        auto version = get("latest_version");
+        auto kind = get("distribution");
+        auto revision = number(get(kind.empty() || kind == installed.kind ? "latest_revision" : "other_revision"), 99);
+        std::string current = generated::product_version;
+        if (revision <= 0 || version_key(version, revision) <= version_key(current, installed.revision)) return;
+        if (version == current) {
+            current += " (r" + std::to_string(installed.revision) + ")";
+            version += " (r" + std::to_string(revision) + ")";
+        }
+        print("发现新版本：" + current + " → " + version + "\n执行 ytd update 即可升级。\n", true);
+    }
+};
+
+struct DailyAttempt {
+    std::string date;
+    fs::file_time_type stamp;
+};
+
+// Both paths use the same GitHub response. Never use cache data to select an
+// installer, and never let a cache failure interfere with a manual update.
+Release latest(const fs::path &dir, const std::string &kind, const DailyAttempt *attempt = nullptr) {
+    auto input = dir / "release.json";
+    fetch(input);
+    Document doc(contents(input));
+    auto release = release_for(doc, kind);
+    try {
+        auto path = cache_file();
+        fs::create_directories(path.parent_path());
+        DirectoryLock lock(path.parent_path());
+        // A later manual check, deletion or new day supersedes this request.
+        if (attempt && fs::last_write_time(path) != attempt->stamp) return release;
+        UpdateCache cache;
+        cache.set("last_check_date", attempt ? attempt->date : local_date());
+        cache.set("latest_version", release.version);
+        cache.set("distribution", kind);
+        cache.set("latest_revision", std::to_string(release.revision));
+        // DEB and TAR.GZ share one daily request but can have different revisions.
+        try {
+            auto other = release_for(doc, kind == "deb" ? "tar.gz" : "deb");
+            cache.set("other_revision", std::to_string(other.revision));
+        } catch (const Error &) { /* No matching package for the other distribution. */ }
+        cache.save(path);
+    } catch (const std::exception &) {}
+    return release;
+}
+
+void refresh_async(const std::string &kind, const DailyAttempt &attempt) {
+    // The launcher execs Python, so a thread would not survive. Reap only the
+    // intermediate process; the one-shot worker must not hold the caller's pipes.
+    auto pid = fork();
+    if (pid < 0) return;
+    if (pid > 0) {
+        while (waitpid(pid, nullptr, 0) < 0 && errno == EINTR) {}
+        return;
+    }
+    if (daemon(0, 0) != 0) _exit(1);
+    closefrom(3);
+    try {
+        TempDirectory temp(fs::absolute(fs::temp_directory_path()));
+        latest(temp.path, kind, &attempt);
+    } catch (...) { /* Keep the previous result and today's attempt date. */ }
+    _exit(0);
+}
+}
+
+void check_update(bool machine) noexcept {
+    try {
+        Installation installed;
+        if (installed.kind != "deb" && installed.kind != "tar.gz") return;
+        auto path = cache_file();
+        UpdateCache cache;
+        cache.load(path);
+        if (!machine) {
+            try { cache.remind(installed); }
+            catch (const Error &) { /* Ignore malformed cached versions. */ }
+        }
+        DailyAttempt attempt{local_date(), {}};
+        if (cache.get("last_check_date") == attempt.date) return;
+        fs::create_directories(path.parent_path());
+        {
+            // Reserve today's request before launching it, even if the network is down.
+            DirectoryLock lock(path.parent_path());
+            UpdateCache pending;
+            pending.load(path);
+            if (pending.get("last_check_date") == attempt.date) return;
+            pending.set("last_check_date", attempt.date);
+            pending.save(path);
+            attempt.stamp = fs::last_write_time(path);
+        }
+        refresh_async(installed.kind, attempt);
+    } catch (...) { /* Version reminders are never a business prerequisite. */ }
 }
 
 UpdateResult update_ytd(bool check, bool yes, bool machine) {
-    std::string kind = generated::distribution, current = generated::product_version;
-    int revision = std::stoi(generated::revision);
-#ifdef YTD_LOCAL_ASSETS
-    if (!env("YTD_TEST_RELEASE_DIR").empty()) {
-        kind = env("YTD_TEST_DISTRIBUTION");
-        revision = 1;
-    }
-#endif
+    Installation installed;
+    std::string kind = installed.kind, current = generated::product_version;
+    int revision = installed.revision;
     if (kind == "source") return {R"({"distribution":"source","updated":false,"message":"源码版请在项目目录执行 git pull 更新。"})",
                                   "源码版请在项目目录执行 git pull 更新。\n"};
     if (kind != "deb" && kind != "tar.gz") throw Error("不支持此分发类型");

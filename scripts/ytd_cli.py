@@ -66,12 +66,14 @@ def build_parser():
     p = command(commands, 'update', '检查并更新 ytd',
                 lambda a: {'distribution': 'source', 'updated': False, 'message': '源码版请在项目目录执行 git pull 更新。'},
                 ['update --check', 'update', 'update --yes', 'update --check --json'],
-                '默认从 GitHub 检查新版本，确认后安装。--check 和 --yes 不能同时使用。\n'
+                'Linux 安装版和解压版每天首次执行业务时自动检查，不自动升级。\n'
+                '有新版时每次执行业务都提醒，--json 不附加提醒。\n'
+                '手动运行 update 随时查询 GitHub，确认后安装。--check 和 --yes 互斥。\n'
                 '使用 --json 时默认只检查，需加 --yes 才安装。\n'
                 'DEB 通过 APT 安装，可能需要管理员密码；解压版原地更新。\n'
                 '源码版仅提示使用 git pull，不下载或安装。')
     mode = p.add_mutually_exclusive_group()
-    mode.add_argument('--check', action='store_true', help='只检查版本，不安装')
+    mode.add_argument('--check', action='store_true', help='立即联网检查并刷新缓存，不受每日次数限制，不安装')
     mode.add_argument('--yes', action='store_true', help='有新版时跳过 ytd 的确认直接安装')
 
     def model_option(group, help_text, *flags):
