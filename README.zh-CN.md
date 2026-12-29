@@ -69,6 +69,32 @@ bash install_as_skill.sh
 
 ## 系统要求
 
+### Linux 编译与打包依赖（amd64）
+
+**仅从源码构建 ytd 时需要。** 使用已有的 DEB 或解压版可跳过此节。Ubuntu / Debian 构建机一次装齐：
+
+```bash
+sudo apt update
+sudo apt install build-essential cmake python3 git dpkg-dev \
+  libcurl4-openssl-dev libarchive-dev libssl-dev
+```
+
+| 包名 | 用途 |
+| --- | --- |
+| `build-essential` | 提供支持 C++17 的编译器、Make 和基础构建工具 |
+| `cmake`、`python3` | CMake 3.18+ 负责构建，Python 3.10+ 生成启动器资源并执行打包脚本 |
+| `libcurl4-openssl-dev`、`libarchive-dev`、`libssl-dev` | 提供下载、解压、校验所需的头文件和链接库。仅安装运行库不够 |
+| `dpkg-dev` | 制作 DEB 时用 `dpkg-shlibdeps` 生成系统库依赖；`dpkg-deb` 由系统的 `dpkg` 提供 |
+| `git` | 读取源码提交号，正式发布时检查标签和工作区 |
+
+在项目根目录执行，开发包及校验文件输出到 `build/linux-dev/`：
+
+```bash
+python3 tools/package_linux.py                   # 同时生成 DEB 和 TAR.GZ
+python3 tools/package_linux.py --deb-revision 1  # 仅生成 DEB
+python3 tools/package_linux.py --tar-revision 1  # 仅生成 TAR.GZ
+```
+
 ### 系统依赖
 
 | 依赖项 | 版本 | 用途 | 安装方法 |
@@ -105,6 +131,23 @@ ffmpeg -filters 2>&1 | grep subtitles
 ---
 
 ## 使用方法
+
+### Linux 安装版和解压版（amd64）
+
+二选一，文件名以实际下载为准：
+
+```bash
+# DEB：由 APT 安装依赖
+sudo apt install ./ytd_*.deb
+ytd setup --yes
+
+# 解压版：无需管理员权限，进入解压后的目录执行
+tar -xzf ytd-*-linux-amd64*.tar.gz
+cd ytd-*-linux-amd64*/
+./ytd setup --yes
+```
+
+两种包共用当前用户的配置。已配置可直接调用，解压版用 `./ytd`。本地构建见 [Linux 编译与打包依赖](#linux-编译与打包依赖amd64)。
 
 ### 统一命令 ytd（Linux 开发版）
 
@@ -161,7 +204,7 @@ ytd transcribe input.mp4 --model base -o input.vtt
 源码的 `./ytd` 仍用于开发。下面构建的是第二阶段原生入口，不会生成安装包：
 
 ```bash
-# Linux：构建机需 CMake 3.18+、C++17、Python 3.10+，以及 libcurl、libarchive、OpenSSL 的开发文件。
+# Linux：先按上文“Linux 编译与打包依赖”安装构建工具。
 cmake -S . -B build/native -DCMAKE_BUILD_TYPE=Release
 cmake --build build/native --parallel
 ctest --test-dir build/native --output-on-failure

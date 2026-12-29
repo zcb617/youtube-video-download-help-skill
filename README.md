@@ -87,6 +87,32 @@ The PowerShell script will:
 
 ## Requirements
 
+### Linux build and packaging dependencies (amd64)
+
+**Only needed to build ytd from source.** Skip this section if you use a prebuilt DEB or TAR.GZ. On Ubuntu / Debian, install the build dependencies once:
+
+```bash
+sudo apt update
+sudo apt install build-essential cmake python3 git dpkg-dev \
+  libcurl4-openssl-dev libarchive-dev libssl-dev
+```
+
+| Package | Purpose |
+| --- | --- |
+| `build-essential` | C++17 compiler, Make and basic build tools |
+| `cmake`, `python3` | CMake 3.18+ builds the launcher; Python 3.10+ generates resources and runs the packaging script |
+| `libcurl4-openssl-dev`, `libarchive-dev`, `libssl-dev` | Headers and link libraries for downloads, extraction and checksum verification. Runtime libraries alone are insufficient. |
+| `dpkg-dev` | Provides `dpkg-shlibdeps` for DEB dependencies. The system package `dpkg` provides `dpkg-deb`. |
+| `git` | Records the source commit and checks tags and the working tree for releases |
+
+Run from the repository root. Development packages and checksums go to `build/linux-dev/`:
+
+```bash
+python3 tools/package_linux.py                   # Both DEB and TAR.GZ
+python3 tools/package_linux.py --deb-revision 1  # DEB only
+python3 tools/package_linux.py --tar-revision 1  # TAR.GZ only
+```
+
 ### System Dependencies
 
 | Dependency | Version | Purpose | Installation (macOS / Linux / Windows) |

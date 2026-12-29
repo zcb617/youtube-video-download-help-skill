@@ -25,7 +25,7 @@ def bump(version, part):
     return result
 
 
-def package_info(version, system, arch, distribution, revision, commit):
+def package_info(version, system, arch, distribution, revision, commit, *, development=False):
     core, channel, serial = versions.parse_version(version)
     if distribution not in DISTRIBUTIONS.get(system, ()) or arch not in ARCHES:
         raise ValueError('不支持的系统、架构或分发方式组合')
@@ -34,13 +34,18 @@ def package_info(version, system, arch, distribution, revision, commit):
     info = dict(name='ytd', version=version, revision=revision, channel=channel,
                 platform=system, arch=arch, distribution=distribution, commit=commit,
                 api_version=versions.API_VERSION)
+    if development:
+        if system != 'linux':
+            raise ValueError('开发试包暂只支持 Linux')
+        info['development'] = True
     if distribution == 'deb':
-        info['deb_version'] = version.replace('-', '~') + f'-{revision}'
+        info['deb_version'] = version.replace('-', '~') + f'-{revision}' + ('~dev' if development else '')
         info['filename'] = f"ytd_{info['deb_version']}_{arch}.deb"
     else:
         extension = 'tar.gz' if distribution == 'homebrew' else distribution
         suffix = 'homebrew-' if distribution == 'homebrew' else ''
-        info['filename'] = f'ytd-{version}-r{revision}-{system}-{suffix}{arch}.{extension}'
+        marker = '-dev' if development else ''
+        info['filename'] = f'ytd-{version}-r{revision}-{system}-{suffix}{arch}{marker}.{extension}'
     if system == 'windows':
         # Windows 的每一段最多 65535，第四段按渠道、预发布序号、修订号递增。
         base = {'alpha': 0, 'beta': 10000, 'rc': 20000, 'stable': 30000}[channel]
@@ -82,6 +87,17 @@ def check(version, release):
     return commit
 
 
+def write_metadata(system, arch, distribution, revision, *, development=False):
+    version = versions.source_version()
+    commit = check(version, release=not development)
+    info = package_info(version, system, arch, distribution, revision, commit, development=development)
+    folder = 'dev-metadata' if development else 'metadata'
+    path = ROOT / 'build' / folder / info['filename'] / versions.BUILD_INFO.name
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(json.dumps(info, indent=2) + '\n', encoding='utf-8')
+    return path
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     commands = parser.add_subparsers(dest='command', required=True)
@@ -107,12 +123,7 @@ def main():
         check(version, args.release)
         print(f'ytd {version} 版本检查通过' + ('（发布）' if args.release else '（开发）'))
     elif args.command == 'metadata':
-        commit = check(version, release=True)
-        info = package_info(version, args.platform, args.arch, args.distribution, args.revision, commit)
-        path = ROOT / 'build' / 'metadata' / info['filename'] / versions.BUILD_INFO.name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(json.dumps(info, indent=2) + '\n', encoding='utf-8')
-        print(path)
+        print(write_metadata(args.platform, args.arch, args.distribution, args.revision))
 
 
 if __name__ == '__main__':

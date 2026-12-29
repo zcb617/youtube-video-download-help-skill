@@ -64,6 +64,16 @@ class VersionTests(unittest.TestCase):
             with self.assertRaises(ValueError):
                 info(*args)
 
+    def test_linux_development_packages_are_distinct(self):
+        for kind, filename in [('deb', 'ytd_1.2.3-2~dev_amd64.deb'),
+                               ('tar.gz', 'ytd-1.2.3-r2-linux-amd64-dev.tar.gz')]:
+            args = ('1.2.3', 'linux', 'amd64', kind, 2, 'abc')
+            dev = package_info(*args, development=True)
+            self.assertTrue(dev['development'])
+            self.assertEqual(dev['filename'], filename)
+            self.assertNotIn('development', package_info(*args))
+            self.assertNotEqual(dev['filename'], package_info(*args)['filename'])
+
     def test_windows_and_debian_upgrade_order(self):
         previous = None
         for value in ('1.2.3-alpha.1', '1.2.3-alpha.99', '1.2.3-beta.1', '1.2.3-beta.99',

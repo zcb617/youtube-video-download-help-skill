@@ -83,6 +83,8 @@ python3 -m pytest -q
 
 `check` 校验文件格式、Python 包版本、CLI 简短版本、详细 JSON 和接口版本；有当前产品标签时必须一致。无标签也可以做开发检查，**不等于可发布**。在已打标签的提交上改了版本，提交新版本后再检查。
 
+Linux 开发试包用 `python3 tools/package_linux.py`，不要求标签。试包的快照放在 `build/dev-metadata/`，标记 `development=true`；DEB 修订后加 `~dev`，便携包扩展名前加 `-dev`，产物只写入 `build/linux-dev/`。正式构建用 `python3 tools/package_linux.py --release --deb-revision 1 --tar-revision 1`，仅构建指定目标，逐个执行与 `metadata` 相同的发布检查，输出到 `dist/linux/`，禁止覆盖正式包。
+
 ### 准备新产品版本
 
 ```bash
