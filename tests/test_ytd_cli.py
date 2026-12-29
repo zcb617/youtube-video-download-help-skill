@@ -52,6 +52,16 @@ class CommandTests(unittest.TestCase):
             return response['error']['message']
         return response['data']
 
+    def test_source_update_is_guidance_only(self):
+        self.env['PATH'] = str(self.bin)
+        for flag in ('--check', '--yes'):
+            report = self.invoke('update', flag, '--json')
+            self.assertEqual(report['distribution'], 'source')
+            self.assertFalse(report['updated'])
+            self.assertIn('git pull', report['message'])
+        self.assertIn('git pull', self.invoke('update'))
+        self.invoke('update', '--check', '--yes', '--json', status=2)
+
     def test_help_and_usage(self):
         self.assertIn('ytd ', self.invoke('--version'))
         self.assertIn('subtitle', self.invoke('--help'))
@@ -198,6 +208,50 @@ else:
         (self.cwd / 'zh.srt').write_text(en.replace('Hello', '你好'), encoding='utf-8')
         data = self.invoke('subtitle', '--json', 'merge', 'sub/en.srt', 'zh.srt', '-o', 'both.srt')
         self.assertIn('Hello\n你好', Path(data['subtitle_path']).read_text(encoding='utf-8'))
+
+    @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), '需要 FFmpeg 和 FFprobe')
+    def test_clip_between_keyframes_discards_preroll(self):
+        # 每秒 15 帧，只有第 0 秒是关键帧。直接复制会把前 2 秒的 30 帧也写进输出。
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=128x96:r=15:d=4',
+                        '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=stereo', '-t', '4',
+                        '-c:v', 'mpeg4', '-g', '120', '-sc_threshold', '0', '-c:a', 'aac', 'input.mp4'],
+                       cwd=self.cwd, check=True)
+        clip = self.invoke('clip', 'input.mp4', '--start', '2', '--end', '3', '-o', 'clip.mp4', '--json')
+        probe = json.loads(subprocess.check_output([
+            'ffprobe', '-v', 'error', '-show_entries',
+            'stream=codec_type,start_time,duration,nb_frames:frame=media_type,best_effort_timestamp_time',
+            '-of', 'json', clip['video_path']]))
+        streams = {s['codec_type']: s for s in probe['streams']}
+        self.assertEqual(int(streams['video']['nb_frames']), 15)
+        for kind in ('video', 'audio'):
+            self.assertAlmostEqual(float(streams[kind]['start_time']), 0, delta=0.001)
+            self.assertAlmostEqual(float(streams[kind]['duration']), 1, delta=0.025)
+        times = [float(f['best_effort_timestamp_time']) for f in probe['frames'] if f['media_type'] == 'video']
+        self.assertEqual(len(times), 15)
+        for index, timestamp in enumerate(times):
+            self.assertAlmostEqual(timestamp, index / 15, delta=0.001)
+
+    @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), '需要 FFmpeg 和 FFprobe')
+    def test_clip_preserves_variable_frame_timestamps(self):
+        # 前两秒每隔一帧取一帧，后两秒全部保留。剪辑范围跨越 30 → 60 帧/秒的切换点。
+        subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=128x96:r=60:d=4',
+                        '-vf', "select='if(lt(t,2),not(mod(n,2)),1)'", '-vsync', '0',
+                        '-c:v', 'libx264', '-g', '300', '-sc_threshold', '0', 'variable.mp4'],
+                       cwd=self.cwd, check=True)
+
+        def timestamps(path):
+            data = json.loads(subprocess.check_output([
+                'ffprobe', '-v', 'error', '-select_streams', 'v:0', '-show_entries',
+                'frame=best_effort_timestamp_time', '-of', 'json', path], cwd=self.cwd))
+            return [float(f['best_effort_timestamp_time']) for f in data['frames']]
+
+        expected = [t - 1 for t in timestamps('variable.mp4') if 1 <= t < 3]
+        self.assertEqual(len(expected), 90)
+        clip = self.invoke('clip', 'variable.mp4', '--start', '1', '--end', '3', '-o', 'clip.mp4', '--json')
+        actual = timestamps(clip['video_path'])
+        self.assertEqual(len(actual), len(expected))
+        for observed, original in zip(actual, expected):
+            self.assertAlmostEqual(observed, original, delta=0.000002)
 
     @unittest.skipUnless(shutil.which('ffmpeg'), '需要 FFmpeg')
     def test_real_clip_and_burn(self):

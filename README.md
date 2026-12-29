@@ -94,7 +94,7 @@ The PowerShell script will:
 ```bash
 sudo apt update
 sudo apt install build-essential cmake python3 dpkg-dev \
-  libcurl4-openssl-dev libarchive-dev libssl-dev
+  libcurl4-openssl-dev libarchive-dev libssl-dev pkg-config libjson-glib-dev
 ```
 
 | Package | Purpose |
@@ -102,6 +102,7 @@ sudo apt install build-essential cmake python3 dpkg-dev \
 | `build-essential` | C++17 compiler, Make and basic build tools |
 | `cmake`, `python3` | CMake 3.18+ builds the launcher; Python 3.10+ generates resources and runs the packaging script |
 | `libcurl4-openssl-dev`, `libarchive-dev`, `libssl-dev` | Headers and link libraries for downloads, extraction and checksum verification. Runtime libraries alone are insufficient. |
+| `pkg-config`, `libjson-glib-dev` | Locate and link JSON-GLib 1.6+ to read GitHub release information. |
 | `dpkg-dev` | Provides `dpkg-shlibdeps` for DEB dependencies. The system package `dpkg` provides `dpkg-deb`. |
 
 Run from the repository root. Packages use the version in `VERSION` and require no Git tags. Packages and checksums go to `dist/linux/`, replacing files with the same names:
@@ -111,6 +112,8 @@ python3 tools/package_linux.py                   # Both DEB and TAR.GZ
 python3 tools/package_linux.py --deb-revision 1  # DEB only
 python3 tools/package_linux.py --tar-revision 1  # TAR.GZ only
 ```
+
+**GitHub releases:** Branch pushes do not build packages. Push a tag matching `VERSION` (e.g. `v0.1.0`) to automatically test, package and publish the Linux builds. See [release commands](VERSIONING.md#推送标签自动发布).
 
 ### System Dependencies
 
@@ -285,6 +288,10 @@ ffmpeg -filters | findstr subtitles
 For transcription, `ytd` reuses compatible faster-whisper weights from the Hugging Face and ModelScope caches, in that order. `ytd doctor --model base` shows the selected location. `ytd setup --model base --source modelscope --yes` downloads from ModelScope only if neither cache has the model. The default download source is Hugging Face. Use `ytd transcribe input.mp4 --model-path /path/to/model` for an explicit local directory.
 
 Use `ytd --version` for the product version or `ytd version --json` for the API version and build details. Before changing versions or packaging, see [Versioning and release rules](VERSIONING.md), [Changelog](CHANGELOG.md) and the [CLI roadmap](CLI_ROADMAP.md).
+
+### Update ytd (Linux amd64)
+
+Updates are manual. Run `ytd update --check` to check GitHub Releases, `ytd update` to confirm installation, or `ytd update --yes` to skip confirmation. With `--json`, installation requires `--yes`. No background checks or Python setup are required. Downloaded packages are checked against `SHA256SUMS`. DEB uses APT; portable builds (`./ytd update`) replace the bundled files in place and roll back on failure. Portable builds require the launcher libraries including JSON-GLib. Source checkouts only suggest `git pull`.
 
 ### Download one video by URL
 

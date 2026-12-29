@@ -101,15 +101,21 @@ void extract(const fs::path &input, const fs::path &dest) {
         throw std::runtime_error("解压独立 Python 失败");
 }
 #else
+struct Download {
+    std::ofstream out;
+    size_t remaining;
+};
 size_t curl_write(char *buffer, size_t size, size_t count, void *stream) {
-    auto &out = *static_cast<std::ofstream *>(stream);
-    out.write(buffer, static_cast<std::streamsize>(size * count));
-    return out ? size * count : 0;
+    auto &file = *static_cast<Download *>(stream);
+    if (size && count > file.remaining / size) return 0;
+    file.remaining -= size * count;
+    file.out.write(buffer, static_cast<std::streamsize>(size * count));
+    return file.out ? size * count : 0;
 }
-void download_https(const std::string &url, const fs::path &dest) {
-    if (url.rfind("https://", 0) != 0) throw std::runtime_error("独立 Python 的下载地址必须使用 HTTPS");
-    std::ofstream out(dest, std::ios::binary);
-    if (!out) throw std::runtime_error("无法写入独立 Python 安装文件");
+void download_https(const std::string &url, const fs::path &dest, size_t limit = 256 * 1024 * 1024, long seconds = 900) {
+    if (url.rfind("https://", 0) != 0) throw std::runtime_error("下载地址必须使用 HTTPS");
+    Download file{std::ofstream(dest, std::ios::binary), limit};
+    if (!file.out) throw std::runtime_error("无法写入下载文件");
     std::unique_ptr<CURL, decltype(&curl_easy_cleanup)> curl(curl_easy_init(), curl_easy_cleanup);
     if (!curl) throw std::runtime_error("无法初始化下载");
     curl_easy_setopt(curl.get(), CURLOPT_URL, url.c_str());
@@ -124,14 +130,20 @@ void download_https(const std::string &url, const fs::path &dest) {
     curl_easy_setopt(curl.get(), CURLOPT_MAXREDIRS, 8L);
     curl_easy_setopt(curl.get(), CURLOPT_FAILONERROR, 1L);
     curl_easy_setopt(curl.get(), CURLOPT_CONNECTTIMEOUT, 20L);
-    curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT, 900L);
-    curl_easy_setopt(curl.get(), CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(256 * 1024 * 1024));
-    curl_easy_setopt(curl.get(), CURLOPT_USERAGENT, "ytd setup/1");
+    curl_easy_setopt(curl.get(), CURLOPT_TIMEOUT, seconds);
+    curl_easy_setopt(curl.get(), CURLOPT_MAXFILESIZE_LARGE, static_cast<curl_off_t>(limit));
+    curl_easy_setopt(curl.get(), CURLOPT_USERAGENT, generated::version);
     curl_easy_setopt(curl.get(), CURLOPT_WRITEFUNCTION, curl_write);
-    curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &out);
+    curl_easy_setopt(curl.get(), CURLOPT_WRITEDATA, &file);
     auto status = curl_easy_perform(curl.get());
-    out.close();
-    if (status != CURLE_OK || !out) throw std::runtime_error(std::string("独立 Python 下载失败：") + curl_easy_strerror(status));
+    file.out.close();
+    long code = 0;
+    curl_easy_getinfo(curl.get(), CURLINFO_RESPONSE_CODE, &code);
+    if (code == 404 && url.find("/releases/latest") != std::string::npos)
+        throw std::runtime_error("GitHub 暂无可访问的最新发布版本（HTTP 404）");
+    if (status != CURLE_OK || code != 200)
+        throw std::runtime_error("下载失败 (HTTP " + std::to_string(code) + ")：" + curl_easy_strerror(status));
+    if (!file.out) throw std::runtime_error("写入下载文件失败");
 }
 
 std::array<unsigned char, 32> hash_file(std::ifstream &source) {
@@ -150,10 +162,12 @@ fs::path safe_relative(const char *name) {
     fs::path path(name);
     auto normalized = path.lexically_normal();
     if (normalized.is_absolute() || normalized.empty() || *normalized.begin() == "..")
-        throw std::runtime_error("独立 Python 安装文件包含无效路径");
+        throw std::runtime_error("安装文件包含无效路径");
     return normalized;
 }
-void extract(const fs::path &input, const fs::path &dest) {
+void extract(const fs::path &input, const fs::path &dest, bool update = false) {
+    size_t entries = 0;
+    int64_t remaining = 128 * 1024 * 1024;
     std::unique_ptr<archive, decltype(&archive_read_free)> reader(archive_read_new(), archive_read_free);
     std::unique_ptr<archive, decltype(&archive_write_free)> writer(archive_write_disk_new(), archive_write_free);
     archive_read_support_filter_gzip(reader.get());
@@ -162,7 +176,7 @@ void extract(const fs::path &input, const fs::path &dest) {
     auto check = [](int result, archive *handle) {
         if (result != ARCHIVE_OK) {
             auto reason = archive_error_string(handle);
-            throw std::runtime_error(std::string("解压独立 Python 失败") + (reason ? ": " + std::string(reason) : ""));
+            throw std::runtime_error(std::string("解压安装文件失败") + (reason ? ": " + std::string(reason) : ""));
         }
     };
     check(archive_read_open_filename(reader.get(), input.c_str(), 65536), reader.get());
@@ -174,12 +188,19 @@ void extract(const fs::path &input, const fs::path &dest) {
         auto relative = safe_relative(archive_entry_pathname(entry));
         auto kind = archive_entry_filetype(entry);
         const auto *hardlink = archive_entry_hardlink(entry);
+        if (update) {
+            auto size = archive_entry_size(entry);
+            if (++entries > 1024 || size < 0 || size > remaining || hardlink || archive_entry_symlink(entry) ||
+                (kind != AE_IFREG && kind != AE_IFDIR) || relative == "." || fs::exists(dest / relative))
+                throw std::runtime_error("更新包包含非法或重复条目");
+            remaining -= size;
+        }
         if (!hardlink && kind != AE_IFDIR && kind != AE_IFREG && kind != AE_IFLNK)
             throw std::runtime_error("独立 Python 安装文件包含不支持的条目");
         if (const auto *link = archive_entry_symlink(entry)) safe_relative((relative.parent_path() / link).c_str());
         if (hardlink) archive_entry_set_hardlink(entry, (dest / safe_relative(hardlink)).c_str());
         archive_entry_set_pathname(entry, (dest / relative).c_str());
-        archive_entry_set_perm(entry, archive_entry_perm(entry) & 0777);
+        archive_entry_set_perm(entry, archive_entry_perm(entry) & (update ? 0755 : 0777));
         check(archive_write_header(writer.get(), entry), writer.get());
         if (kind == AE_IFREG && !hardlink) {
             for (;;) {
@@ -225,23 +246,34 @@ fs::path managed_python(const fs::path &data) {
     return data / "runtime" / "python" / generated::python_version / generated::python_entry;
 }
 
-fs::path install_python(const fs::path &data) {
-    auto parent = data / "runtime" / "python";
-    TempDirectory stage(parent);
-    auto input = stage.path / "python.tar.gz";
-    print("正在下载并验证独立 Python " + std::string(generated::python_version) + "…\n", true);
-    download(input);
+#ifndef _WIN32
+void fetch_https(const std::string &url, const fs::path &dest, size_t limit, long seconds) {
+    download_https(url, dest, limit, seconds);
+}
+void extract_update(const fs::path &input, const fs::path &dest) { extract(input, dest, true); }
+#endif
+
+std::string sha256_file(const fs::path &input) {
     std::ifstream source(input, std::ios::binary);
-    if (!source) throw std::runtime_error("无法打开独立 Python 安装文件");
+    if (!source) throw std::runtime_error("无法打开安装文件");
     const auto hash = hash_file(source);
-    if (source.bad()) throw std::runtime_error("读取独立 Python 安装文件失败");
+    if (source.bad()) throw std::runtime_error("读取安装文件失败");
     source.close();
     std::string hex;
     for (auto byte : hash) {
         hex += "0123456789abcdef"[byte >> 4];
         hex += "0123456789abcdef"[byte & 15];
     }
-    if (hex != generated::python_sha256) throw std::runtime_error("独立 Python SHA-256 校验失败");
+    return hex;
+}
+
+fs::path install_python(const fs::path &data) {
+    auto parent = data / "runtime" / "python";
+    TempDirectory stage(parent);
+    auto input = stage.path / "python.tar.gz";
+    print("正在下载并验证独立 Python " + std::string(generated::python_version) + "…\n", true);
+    download(input);
+    if (sha256_file(input) != generated::python_sha256) throw std::runtime_error("独立 Python SHA-256 校验失败");
     auto unpacked = stage.path / "unpacked";
     fs::create_directory(unpacked);
     extract(input, unpacked);

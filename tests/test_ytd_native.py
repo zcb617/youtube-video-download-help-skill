@@ -423,6 +423,152 @@ class WhisperModel:
             self.assertNotIn('下载并验证 ' + provided, logs)
         self.assertEqual(self.read_config()['setup']['setup_completed'], '1')
 
+    def update_fixture(self, kind='tar.gz'):
+        self.release = self.home / '发布 附件'
+        self.release.mkdir()
+        self.env.update(YTD_TEST_RELEASE_DIR=str(self.release), YTD_TEST_DISTRIBUTION=kind, PATH='')
+        self.install = self.home / '自定义 安装目录'
+        shutil.copytree(self.ytd.parent, self.install)
+        (self.install / 'LICENSE').write_text('old')
+        self.ytd = self.bin / 'ytd'
+        self.ytd.symlink_to(self.install / 'ytd')
+        self.version = (ROOT / 'VERSION').read_text().strip()
+
+    def publish(self, package, version, extra=()):
+        sums = self.release / 'SHA256SUMS'
+        sums.write_text(hashlib.sha256(package.read_bytes()).hexdigest() + '  ' + package.name + '\n')
+        assets = [{'name': f.name, 'size': f.stat().st_size} for f in (package, sums)]
+        (self.release / 'release.json').write_text(json.dumps({'tag_name': 'v' + version, 'assets': assets + list(extra)}))
+
+    def tar_release(self, fail_after_swap=False, symlink=False):
+        root = self.home / f'ytd-{self.version}-r2-linux-amd64'
+        root.mkdir()
+        shutil.copytree(self.install / 'scripts', root / 'scripts')
+        (root / 'LICENSE').write_text('new')
+        (root / 'scripts/added.py').write_text('new')
+        if symlink:
+            (root / 'scripts/link.py').symlink_to('../../outside')
+        package = self.release / (root.name + '.tar.gz')
+        info = dict(name='ytd', version=self.version, platform='linux', arch='amd64', distribution='tar.gz',
+                    revision=2, filename=package.name)
+        (root / 'scripts/ytd-build.json').write_text(json.dumps(info))
+        executable(root / 'ytd', f'''from pathlib import Path
+if {fail_after_swap} and Path(__file__).parent == Path({str(self.install)!r}):
+    raise SystemExit(1)
+print({json.dumps({'ok': True, 'data': info})!r})
+''')
+        with tarfile.open(package, 'w:gz') as archive:
+            archive.add(root, arcname=root.name)
+        self.publish(package, self.version, [{'name': package.name.replace('-r2-', '-r1-'), 'size': 1},
+                                             {'name': package.name.replace('amd64', 'arm64'), 'size': 1}])
+        return package
+
+    def test_update_check_is_explicit_and_does_not_require_setup(self):
+        self.assertIn('git pull', self.invoke('update', '--yes')[0]['message'])
+        self.assertIn('--check', self.invoke('update', '--help')[0]['text'])
+        self.invoke('update', '--check', '--yes', status=2)
+        self.invoke('update', '--unknown', status=2)
+        self.update_fixture()
+        self.invoke('info', VIDEO, status=3)
+        for version, revision, available in [(self.version, 1, False), ('65535.10.0', 1, True), ('0.0.0', 99, False)]:
+            package = self.release / f'ytd-{version}-r{revision}-linux-amd64.tar.gz'
+            package.write_bytes(b'not downloaded')
+            self.publish(package, version)
+            package.unlink()
+            (self.release / 'SHA256SUMS').unlink()
+            result, _ = self.invoke('update', '--check')
+            self.assertEqual(result['available'], available)
+            self.assertFalse(result['updated'])
+            self.assertFalse(self.invoke('update')[0]['updated'])
+            if not available:
+                self.assertFalse(self.invoke('update', '--yes')[0]['updated'])
+            else:
+                self.assertIn('取消', self.invoke('update', machine=False).stdout)
+        self.assertFalse(self.config.exists())
+        self.assertFalse(self.data.exists())
+
+    def test_update_refuses_bad_or_incomplete_release(self):
+        self.update_fixture()
+        for response in ('', 'not json', '[]', '{"tag_name":"v1.0.1-beta"}',
+                         '{"tag_name":"v1.0.1","assets":[{"name":"other.deb"}]}'):
+            (self.release / 'release.json').write_text(response)
+            self.invoke('update', '--yes', status=1)
+        self.assertEqual((self.install / 'LICENSE').read_text(), 'old')
+
+    def test_portable_update_preserves_user_files_and_link(self):
+        self.update_fixture()
+        package = self.tar_release()
+        self.config.parent.mkdir(parents=True)
+        self.config.write_text('user config')
+        for path in ('video.mp4', 'scripts/personal.py'):
+            (self.install / path).write_text('user data')
+        check, _ = self.invoke('update', '--check')
+        self.assertEqual(check['filename'], package.name)
+        self.assertTrue(check['available'])
+        self.assertTrue(self.invoke('update', '--yes')[0]['updated'])
+        self.assertTrue(self.ytd.is_symlink())
+        self.assertEqual(self.invoke('version')[0]['revision'], 2)
+        self.assertEqual((self.install / 'LICENSE').read_text(), 'new')
+        self.assertEqual((self.install / 'scripts/added.py').read_text(), 'new')
+        for path in ('video.mp4', 'scripts/personal.py'):
+            self.assertEqual((self.install / path).read_text(), 'user data')
+        self.assertEqual(self.config.read_text(), 'user config')
+        self.assertFalse(list(self.install.glob('.ytd-*')))
+
+    def test_portable_update_rolls_back_failed_start(self):
+        self.update_fixture()
+        self.tar_release(fail_after_swap=True)
+        def snapshot():
+            return {p: p.read_bytes() for p in self.install.rglob('*') if p.is_file()}
+        before = snapshot()
+        self.assertIn('无法运行', self.invoke('update', '--yes', status=1)[0])
+        self.assertEqual(snapshot(), before)
+        self.assertEqual(self.invoke('version')[0]['version'], self.version)
+
+    def test_update_rejects_checksum_and_filename_collisions(self):
+        self.update_fixture()
+        package = self.tar_release()
+        collision = self.install / 'scripts/added.py'
+        collision.write_text('user')
+        self.assertIn('不覆盖', self.invoke('update', '--yes', status=1)[0])
+        self.assertEqual(collision.read_text(), 'user')
+        original = package.read_bytes()
+        package.write_bytes(b'x' + original[1:])
+        self.assertIn('SHA-256', self.invoke('update', '--yes', status=1)[0])
+        self.assertEqual((self.install / 'LICENSE').read_text(), 'old')
+
+    def test_update_refuses_archive_links(self):
+        self.update_fixture()
+        self.tar_release(symlink=True)
+        self.assertIn('非法', self.invoke('update', '--yes', status=1)[0])
+        self.assertFalse((self.home / 'outside').exists())
+
+    def test_deb_update_verifies_identity_and_delegates_only_installation(self):
+        self.update_fixture('deb')
+        deb = self.release / f'ytd_{self.version}-2_amd64.deb'
+        control = self.home / 'deb/DEBIAN/control'
+        control.parent.mkdir(parents=True)
+        executable(self.release / 'mock-apt', '''from pathlib import Path
+import sys
+Path(__file__).with_name('args').write_text(' '.join(sys.argv[1:]))
+assert Path(sys.argv[-1]).is_file()
+print('APT 输出')
+''')
+        for name in ('other', 'ytd'):
+            control.write_text(f'Package: {name}\nVersion: {self.version}-2\nArchitecture: amd64\n'
+                               'Maintainer: Test <test@example.org>\nDescription: fixture\n')
+            subprocess.run(['dpkg-deb', '--build', control.parent.parent, deb], check=True)
+            self.publish(deb, self.version)
+            if name != 'ytd':
+                self.assertIn('Package', self.invoke('update', '--yes', status=1)[0])
+                self.assertFalse((self.release / 'args').exists())
+        result, logs = self.invoke('update', '--yes')
+        self.assertTrue(result['updated'])
+        self.assertIn('APT 输出', logs)
+        args = (self.release / 'args').read_text()
+        self.assertIn('install -y /', args)
+        self.assertTrue(args.endswith(deb.name))
+
     def test_launch_forwards_unknown_commands_exactly_without_probes(self):
         self.config.parent.mkdir(parents=True)
         capture = self.home / 'captured.json'

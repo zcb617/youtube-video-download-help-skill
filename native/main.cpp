@@ -1,6 +1,9 @@
 #include "bootstrap.hpp"
 #include "generated.hpp"
 #include "platform.hpp"
+#ifndef _WIN32
+#include "update.hpp"
+#endif
 #include <algorithm>
 #include <fstream>
 #include <iostream>
@@ -485,6 +488,20 @@ int main_impl(const Args &args) {
             if (fallback_help) return help_result(machine, fallback_help);
             management_options(mode, tail);
             return success(machine, generated::version_json, generated::version_text);
+        }
+        if (mode == "update") {
+            if (fallback_help) return help_result(machine, fallback_help);
+            for (const auto &arg : tail)
+                if (arg != "--check" && arg != "--yes" && arg != "--json")
+                    throw InvalidArgument("ytd update: 不认识参数 " + arg);
+            if (has(tail, "--check") && has(tail, "--yes"))
+                throw InvalidArgument("--check 和 --yes 不能同时使用");
+#ifndef _WIN32
+            auto result = update_ytd(has(tail, "--check"), has(tail, "--yes"), machine);
+            return success(machine, result.data, result.text);
+#else
+            throw std::runtime_error("Windows 暂不支持在线更新，请使用 Git 更新源码");
+#endif
         }
         auto path = config_path();
         if (mode == "setup" || mode == "doctor") {

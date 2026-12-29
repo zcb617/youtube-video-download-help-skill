@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """
 剪辑视频片段
-使用 FFmpeg 精确剪辑视频，保持原始质量
+使用 FFmpeg 按指定时间解码并重新编码视频片段
 """
 
 import sys
@@ -82,18 +82,15 @@ def clip_video(
     # 创建输出目录
     output_path.parent.mkdir(parents=True, exist_ok=True)
 
-    # 构建 FFmpeg 命令
-    # 使用 -ss 和 -t 进行精确剪辑
-    # -c copy: 直接复制流，不重新编码（快速且无损）
-    cmd = [
-        ffmpeg_path,
-        '-ss', str(start_seconds),  # 起始时间
-        '-i', str(video_path),       # 输入文件
-        '-t', str(duration),         # 持续时间
-        '-c', 'copy',                # 直接复制，不重新编码
-        '-y',                        # 覆盖输出文件
-        str(output_path)
-    ]
+    # 直接复制会保留上一个关键帧到起点之间的画面。转码时 FFmpeg 会解码并
+    # 丢弃这段内容，音视频按同一时间范围截取。其他容器使用各自的默认编码。
+    # 沿用源视频的时间精度，不为凑固定帧率补帧或丢帧。-vsync 0 是兼容
+    # FFmpeg 4.4 的 -fps_mode passthrough 写法；时间基只指定给视频，不改变音频。
+    cmd = [ffmpeg_path, '-ss', str(start_seconds), '-i', str(video_path), '-t', str(duration),
+           '-vsync', '0', '-enc_time_base:v', '-1']
+    if output_path.suffix.lower() == '.mp4':
+        cmd.extend(['-c:v', 'libx264', '-crf', '18', '-c:a', 'aac', '-b:a', '192k'])
+    cmd.extend(['-y', str(output_path)])
 
     print(f"   执行 FFmpeg...")
 

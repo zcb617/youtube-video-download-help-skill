@@ -28,7 +28,7 @@ def help_entries(parser, key=''):
 
 
 def main():
-    output, manifest, target, snapshot = sys.argv[1:]
+    output, manifest, target, snapshot, *scripts = sys.argv[1:]
     os.environ['COLUMNS'] = '80'
     if snapshot:
         # The release tool is the only producer of this snapshot. The build need
@@ -50,7 +50,10 @@ def main():
     text += ['{' + literal(key) + ', ' + literal(value) + '},'
              for key, value in help_entries(ytd_cli.build_parser())]
     text += ['};']
+    text.append('inline constexpr const char *script_names[] = {' +
+                ', '.join(literal(Path(path).name) for path in scripts) + '};')
     values = {'version': 'ytd ' + info['version'], 'version_json': json.dumps(info, ensure_ascii=False),
+              'distribution': info['distribution'], 'product_version': info['version'], 'revision': str(info['revision']),
               'version_text': display.getvalue(),
               'models': ' '.join(ytd_cli.MODEL_SIZES), 'sources': ' '.join(ytd_cli.MODEL_SOURCES)}
     values.update({f'python_{k}': python[k] for k in ('url', 'sha256', 'entry', 'version')})

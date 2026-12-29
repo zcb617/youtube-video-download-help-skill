@@ -14,6 +14,19 @@ python3 tools/package_linux.py
 
 只构建某个包或指定打包修订号时，可使用 `--deb-revision 2` 或 `--tar-revision 2`，也可以同时指定。
 
+## 推送标签自动发布
+
+普通提交和分支推送不会触发打包。要发布时，先提交代码和 `VERSION`，再给要发布的提交打标签。例如，当前在 `main` 分支，`VERSION` 是 `0.1.0`：
+
+```bash
+git tag v0.1.0
+git push origin main v0.1.0
+```
+
+如果代码已经推送，只需推送标签：`git push origin v0.1.0`。只在本地打标签不会触发发布。
+
+[GitHub Actions](.github/workflows/release.yml) 使用标签指向的提交，核对标签是否为 `v` 加该提交的 `VERSION`，然后运行测试，调用同一个 Linux 打包脚本。校验通过后自动创建 GitHub Release，生成发布说明并附上 DEB、TAR.GZ 和 `SHA256SUMS`。无需手动启动工作流，不会自动改版本号。
+
 ## 版本号
 
 - **产品版本**：`VERSION` 只写三段数字，例如 `0.1.0`。每段为 `0..65535`，没有多余前导零，按数字比较。打包不改版本号。可直接编辑文件，或用 `python3 tools/release.py bump patch` 将 `0.1.0` 改为 `0.1.1`。`minor` 和 `major` 分别递增中间或第一段，后面的数字归零。
@@ -23,7 +36,7 @@ python3 tools/package_linux.py
 
 ## 平台文件名
 
-以产品版本 `0.1.0`、打包修订号 `1` 为例。命名规则集中在 [tools/release.py](tools/release.py) 的 `package_info()`，下表示例不代表各平台均已支持构建。
+以产品版本 `0.1.0`、打包修订号 `1` 为例。命名规则集中在 [tools/release.py](tools/release.py) 的 `package_info()`，当前只交付 Linux amd64。Windows 和 macOS 打包暂缓，保留命名规则。
 
 | 目标 | 文件名 | 系统版本 |
 | --- | --- | --- |

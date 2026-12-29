@@ -317,7 +317,8 @@ private:
     Args args_, env_;
     std::vector<char *> argv_, envp_;
 };
-ProcessResult run(const fs::path &program, const Args &args, const Environment &changes, bool capture) {
+static ProcessResult run_process(const fs::path &program, const Args &args, const Environment &changes,
+                                 bool capture, bool stdout_to_stderr) {
     Invocation call(program, args, changes);
     int pipefd[2];
     if (pipe(pipefd)) throw std::system_error(errno, std::generic_category(), "pipe");
@@ -337,6 +338,7 @@ ProcessResult run(const fs::path &program, const Args &args, const Environment &
             if (null > STDERR_FILENO) close(null);
         } else fcntl(pipefd[1], F_SETFD, FD_CLOEXEC);
         if (capture && pipefd[1] > STDERR_FILENO) close(pipefd[1]);
+        if (stdout_to_stderr && dup2(STDERR_FILENO, STDOUT_FILENO) < 0) _exit(126);
         call.exec();
         if (!capture) {
             const int error = errno;
@@ -383,6 +385,13 @@ ProcessResult run(const fs::path &program, const Args &args, const Environment &
     while (waitpid(pid, &status, 0) < 0 && errno == EINTR) {}
     if (exec_error) throw std::system_error(exec_error, std::generic_category(), "无法启动 " + path_text(program));
     return {timeout ? 1 : WIFEXITED(status) ? WEXITSTATUS(status) : 128 + WTERMSIG(status), result};
+}
+ProcessResult run(const fs::path &program, const Args &args, const Environment &changes, bool capture) {
+    return run_process(program, args, changes, capture, false);
+}
+int run_installer(const fs::path &program, const Args &args) {
+    // Keep APT and postinst output out of the CLI's single JSON response.
+    return run_process(program, args, {}, false, true).status;
 }
 int run_business(const fs::path &program, const Args &args, const Environment &changes) {
     Invocation call(program, args, changes);

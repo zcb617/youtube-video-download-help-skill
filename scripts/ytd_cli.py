@@ -45,6 +45,12 @@ def build_parser():
 
     command(commands, 'version', '显示产品和接口版本、平台及打包信息', lambda a: version_info())
 
+    p = command(commands, 'update', '检查并更新 ytd；源码版仅提示使用 Git',
+                lambda a: {'distribution': 'source', 'updated': False, 'message': '源码版请在项目目录执行 git pull 更新。'})
+    mode = p.add_mutually_exclusive_group()
+    mode.add_argument('--check', action='store_true', help='只检查版本，不安装')
+    mode.add_argument('--yes', action='store_true', help='有新版时跳过 ytd 确认并安装')
+
     def model_options(parser):
         group = parser.add_mutually_exclusive_group()
         group.add_argument('-m', '--model', choices=MODEL_SIZES, help='默认读取 WHISPER_MODEL，否则使用 large')
@@ -225,7 +231,7 @@ def transcribe(args):
 
 
 def execute(args):
-    if args.command == 'version':
+    if args.command in ('version', 'update'):
         return args.handler(args)
     dotenv = Path(__file__).resolve().parents[1] / '.env'
     if os.getenv('PYTHON_DOTENV_DISABLED') != '1' and dotenv.is_file():
@@ -251,7 +257,9 @@ def execute(args):
 
 
 def display(data):
-    if 'api_version' in data:
+    if 'message' in data:
+        print(data['message'])
+    elif 'api_version' in data:
         print(f"ytd {data['version']}")
         for key, label in [('api_version', '接口版本'), ('revision', '打包修订'),
                            ('platform', '目标系统'), ('arch', '处理器架构'), ('distribution', '分发方式'),

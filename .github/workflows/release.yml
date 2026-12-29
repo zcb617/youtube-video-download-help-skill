@@ -1,0 +1,68 @@
+name: 发布 Linux amd64
+
+on:
+  push:
+    tags:
+      - 'v[0-9]+.[0-9]+.[0-9]+'
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v6
+        with:
+          persist-credentials: false
+
+      - name: 核对标签和产品版本
+        run: |
+          version=$(python3 tools/release.py version)
+          if [[ "$GITHUB_REF_NAME" != "v$version" ]]; then
+            echo "::error::标签 $GITHUB_REF_NAME 与 VERSION 不一致，应为 v$version"
+            exit 1
+          fi
+
+      - name: 安装编译和测试依赖
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y build-essential cmake dpkg-dev libcurl4-openssl-dev \
+            libarchive-dev libssl-dev pkg-config libjson-glib-dev ffmpeg python3-pip python3-venv
+          python3 -m pip install --user --break-system-packages python-dotenv yt-dlp
+          echo "$HOME/.local/bin" >> "$GITHUB_PATH"
+
+      - name: 测试 CLI 和 C++ 启动器
+        run: |
+          python3 tools/release.py check
+          python3 -m unittest discover -s tests
+          cmake -S . -B build/native -DCMAKE_BUILD_TYPE=Release -DPython3_EXECUTABLE="$(command -v python3)"
+          ctest --test-dir build/native --output-on-failure --no-tests=error
+
+      - name: 构建 DEB 和 TAR.GZ
+        run: python3 tools/package_linux.py
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: linux-amd64
+          path: dist/linux/
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    runs-on: ubuntu-24.04
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: linux-amd64
+
+      - name: 校验并发布到 GitHub Releases
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          sha256sum --check SHA256SUMS
+          gh release create "$GITHUB_REF_NAME" --repo "$GITHUB_REPOSITORY" \
+            --verify-tag --title "ytd $GITHUB_REF_NAME" --generate-notes \
+            ./*.deb ./*.tar.gz SHA256SUMS

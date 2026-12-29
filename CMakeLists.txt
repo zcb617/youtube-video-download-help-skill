@@ -38,7 +38,7 @@ endif()
 
 add_custom_command(OUTPUT "${CMAKE_CURRENT_BINARY_DIR}/generated.hpp"
   COMMAND "${Python3_EXECUTABLE}" -B "${CMAKE_CURRENT_SOURCE_DIR}/tools/generate_native.py"
-          "${CMAKE_CURRENT_BINARY_DIR}/generated.hpp" "${YTD_DEPENDENCIES_MANIFEST}" "${ytd_platform}" "${YTD_BUILD_INFO}"
+          "${CMAKE_CURRENT_BINARY_DIR}/generated.hpp" "${YTD_DEPENDENCIES_MANIFEST}" "${ytd_platform}" "${YTD_BUILD_INFO}" ${ytd_scripts}
   DEPENDS tools/generate_native.py VERSION ${ytd_scripts} "${YTD_DEPENDENCIES_MANIFEST}" ${YTD_BUILD_INFO}
   VERBATIM)
 add_executable(ytd native/main.cpp native/platform.cpp native/bootstrap.cpp "${CMAKE_CURRENT_BINARY_DIR}/generated.hpp")
@@ -62,10 +62,13 @@ if(WIN32)
     set_property(TARGET ytd PROPERTY MSVC_RUNTIME_LIBRARY "MultiThreaded$<$<CONFIG:Debug>:Debug>")
   endif()
 else()
+  target_sources(ytd PRIVATE native/update.cpp)
+  find_package(PkgConfig REQUIRED)
+  pkg_check_modules(JSON_GLIB REQUIRED IMPORTED_TARGET json-glib-1.0>=1.6)
   find_package(CURL REQUIRED)
   find_package(LibArchive REQUIRED)
   find_package(OpenSSL REQUIRED COMPONENTS Crypto)
-  target_link_libraries(ytd PRIVATE CURL::libcurl LibArchive::LibArchive OpenSSL::Crypto)
+  target_link_libraries(ytd PRIVATE CURL::libcurl LibArchive::LibArchive OpenSSL::Crypto PkgConfig::JSON_GLIB)
 endif()
 if(NOT MSVC)
   target_compile_options(ytd PRIVATE -Wall -Wextra -Wpedantic)

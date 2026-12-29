@@ -76,7 +76,7 @@ bash install_as_skill.sh
 ```bash
 sudo apt update
 sudo apt install build-essential cmake python3 dpkg-dev \
-  libcurl4-openssl-dev libarchive-dev libssl-dev
+  libcurl4-openssl-dev libarchive-dev libssl-dev pkg-config libjson-glib-dev
 ```
 
 | 包名 | 用途 |
@@ -84,6 +84,7 @@ sudo apt install build-essential cmake python3 dpkg-dev \
 | `build-essential` | 提供支持 C++17 的编译器、Make 和基础构建工具 |
 | `cmake`、`python3` | CMake 3.18+ 负责构建，Python 3.10+ 生成启动器资源并执行打包脚本 |
 | `libcurl4-openssl-dev`、`libarchive-dev`、`libssl-dev` | 提供下载、解压、校验所需的头文件和链接库。仅安装运行库不够 |
+| `pkg-config`、`libjson-glib-dev` | 编译启动器时定位并链接 JSON-GLib（1.6+），用于读取 GitHub 的版本与附件信息 |
 | `dpkg-dev` | 制作 DEB 时用 `dpkg-shlibdeps` 生成系统库依赖；`dpkg-deb` 由系统的 `dpkg` 提供 |
 
 在项目根目录执行，安装包、解压包及校验文件输出到 `dist/linux/`。打包只读取 `VERSION`，不要求 Git 标签。同名文件会被覆盖。
@@ -93,6 +94,8 @@ python3 tools/package_linux.py                   # 同时生成 DEB 和 TAR.GZ
 python3 tools/package_linux.py --deb-revision 1  # 仅生成 DEB
 python3 tools/package_linux.py --tar-revision 1  # 仅生成 TAR.GZ
 ```
+
+**发布到 GitHub**：普通分支推送不打包。推送与 `VERSION` 对应的标签（如 `v0.1.0`）后，GitHub Actions 自动测试、打包并发布。见[发布命令](VERSIONING.md#推送标签自动发布)。
 
 ### 系统依赖
 
@@ -148,6 +151,23 @@ cd ytd-*-linux-amd64*/
 若直接用 root 安装、其他用户要使用或自动配置失败，请以实际使用者身份运行 `ytd setup --yes`，不要加 `sudo`。
 
 两种包都由 `ytd setup --yes` 复用或补装 Python、python-dotenv、yt-dlp、FFmpeg（含 FFprobe）和 Node.js，共用当前用户的配置。已配置可直接调用，解压版用 `./ytd`。本地构建见 [Linux 编译与打包依赖](#linux-编译与打包依赖amd64)。
+
+### 手动检查与更新（Linux amd64）
+
+只在主动执行 `update` 时查询 GitHub 最新发布。没有后台检查，不依赖 Python 或 `setup`。解压版将下面的 `ytd` 换成 `./ytd`。
+
+```bash
+ytd update --check         # 只检查，不下载安装包
+ytd update                 # 有新版时显示包名、大小，确认后安装
+ytd update --yes           # 跳过 ytd 的确认；系统仍可能要求管理员密码
+ytd update --check --json  # 供程序读取 available、current、latest 和修订号
+```
+
+按三段数字比较版本，相同时只比较同类型包的修订号，不降级。下载后用同一发布的 `SHA256SUMS` 校验，失败则停止。单独加 `--json` 时不交互、只检查；需安装时加 `--yes`，DEB 需要已具备免交互的管理员权限。
+
+- **DEB**：以普通用户执行，只有安装步骤通过 `sudo` 调用 APT，沿用原有安装后配置流程。
+- **解压版**：在实际安装目录备份并替换随包文件，保留软链接、用户文件、配置和模型缓存。目录不可写或新增文件与用户文件重名时停止，替换或启动验证失败时回退。更新时请先结束其他 ytd 任务。解压版需要系统已安装启动器运行库（包括 JSON-GLib，Ubuntu 包名 `libjson-glib-1.0-0`）。
+- **源码版**：只提示在项目目录执行 `git pull`，不自行修改源码。
 
 ### 统一命令 ytd（Linux 源码运行）
 

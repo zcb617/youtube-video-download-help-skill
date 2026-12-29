@@ -6,8 +6,8 @@ user=${SUDO_USER:-}
 uid=${SUDO_UID:-}
 if [ -n "$user" ] && [ "$uid" != 0 ] && [ -n "$uid" ] &&
    [ "$(/usr/bin/id -u -- "$user" 2>/dev/null)" = "$uid" ]; then
-    # 使用目标用户的登录环境，而非 root 的 HOME 和 PATH。
-    if /usr/sbin/runuser --login -c 'exec /usr/bin/ytd setup --yes' -- "$user" </dev/null; then
+    # 切换到用户环境后，再像新开终端一样加载交互配置（如 .bashrc 中的 nvm）。
+    if /usr/sbin/runuser --pty --login -c 'exec "$SHELL" -ic "exec /usr/bin/ytd setup --yes"' -- "$user" </dev/null; then
         exit 0
     fi
     echo 'ytd：自动配置失败。' >&2

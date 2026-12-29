@@ -25,6 +25,9 @@ std::string trim(const std::string &s);
 std::vector<fs::path> path_directories();
 std::string tool_path(const std::vector<fs::path> &tools);
 ProcessResult run(const fs::path &program, const Args &args, const Environment &changes = {}, bool capture = false);
+#ifndef _WIN32
+int run_installer(const fs::path &program, const Args &args);
+#endif
 int run_business(const fs::path &program, const Args &args, const Environment &changes);
 void replace_file(const fs::path &source, const fs::path &dest);
 
