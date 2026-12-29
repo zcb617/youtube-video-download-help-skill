@@ -15,11 +15,21 @@ from ytd_version import product_version, version_info
 from whisper_cache import MODEL_SIZES, MODEL_SOURCES
 
 
+class HelpFormatter(argparse.RawTextHelpFormatter):
+    def add_usage(self, usage, actions, groups, prefix=None):
+        # argparse 用空前缀生成下级命令名，此时不能再加“用法”。
+        super().add_usage(usage, actions, groups, '用法：' if prefix is None else prefix)
+
+
 class Parser(argparse.ArgumentParser):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, allow_abbrev=False, **kwargs)
+    def __init__(self, *args, examples, **kwargs):
+        super().__init__(*args, allow_abbrev=False, add_help=False, formatter_class=HelpFormatter,
+                         epilog='示例：\n' + '\n'.join('  ytd ' + line for line in examples), **kwargs)
+        self._positionals.title = '必填参数'
+        self._optionals.title = '可选参数'
+        self.add_argument('-h', '--help', action='help', help='显示当前命令的帮助并退出')
         self.add_argument('--json', action='store_true', default=argparse.SUPPRESS,
-                          help='只向标准输出写入一个 JSON 对象')
+                          help='供程序调用：标准输出只写一个 JSON 对象')
 
     def error(self, message):
         raise ValueError(f'{self.prog}: {message}')
@@ -34,91 +44,157 @@ def timestamp(value):
 
 
 def build_parser():
-    root = Parser(prog='ytd', description='查询、下载、剪辑视频并处理字幕')
-    root.add_argument('--version', action='version', version=f'ytd {product_version()}')
-    commands = root.add_subparsers(dest='command', required=True)
+    video = '"https://youtu.be/jNQXAC9IVRw"'
+    root = Parser(prog='ytd', description=(
+        '查询、下载、剪辑视频并处理字幕。方括号表示可选，竖线表示任选其一。\n'
+        '首次使用若提示未配置，请运行 ytd setup --yes。\n'
+        '查看详细用法：ytd 命令 --help 或 ytd subtitle 子命令 --help。'),
+        examples=['setup --yes', 'download --help', f'download {video}', 'subtitle extract --help'])
+    root.add_argument('--version', action='version', version=f'ytd {product_version()}',
+                      help='只显示本地版本号；详细信息见 ytd version')
+    commands = root.add_subparsers(dest='command', title='命令', metavar='COMMAND', required=True)
 
-    def command(group, name, help_text, handler):
-        parser = group.add_parser(name, help=help_text, description=help_text)
+    def command(group, name, summary, handler, examples, detail=''):
+        description = summary + ('\n' + detail if detail else '')
+        parser = group.add_parser(name, help=summary, description=description, examples=examples)
         parser.set_defaults(handler=handler)
         return parser
 
-    command(commands, 'version', '显示产品和接口版本、平台及打包信息', lambda a: version_info())
+    command(commands, 'version', '显示版本、平台和打包信息', lambda a: version_info(),
+            ['version', 'version --json'], '不联网。包含接口版本、处理器架构、安装方式和代码提交号。')
 
-    p = command(commands, 'update', '检查并更新 ytd；源码版仅提示使用 Git',
-                lambda a: {'distribution': 'source', 'updated': False, 'message': '源码版请在项目目录执行 git pull 更新。'})
+    p = command(commands, 'update', '检查并更新 ytd',
+                lambda a: {'distribution': 'source', 'updated': False, 'message': '源码版请在项目目录执行 git pull 更新。'},
+                ['update --check', 'update', 'update --yes', 'update --check --json'],
+                '默认从 GitHub 检查新版本，确认后安装。--check 和 --yes 不能同时使用。\n'
+                '使用 --json 时默认只检查，需加 --yes 才安装。\n'
+                'DEB 通过 APT 安装，可能需要管理员密码；解压版原地更新。\n'
+                '源码版仅提示使用 git pull，不下载或安装。')
     mode = p.add_mutually_exclusive_group()
     mode.add_argument('--check', action='store_true', help='只检查版本，不安装')
-    mode.add_argument('--yes', action='store_true', help='有新版时跳过 ytd 确认并安装')
+    mode.add_argument('--yes', action='store_true', help='有新版时跳过 ytd 的确认直接安装')
+
+    def model_option(group, help_text, *flags):
+        group.add_argument(*flags, choices=MODEL_SIZES, metavar='MODEL',
+                           help=help_text + '\n可选：' + '、'.join(MODEL_SIZES))
 
     def model_options(parser):
         group = parser.add_mutually_exclusive_group()
-        group.add_argument('-m', '--model', choices=MODEL_SIZES, help='默认读取 WHISPER_MODEL，否则使用 large')
-        group.add_argument('--model-path', type=Path, help='只使用指定的本地 faster-whisper 模型目录')
+        model_option(group, '模型大小，默认读取 WHISPER_MODEL，未设置用 large', '-m', '--model')
+        group.add_argument('--model-path', type=Path, metavar='DIR',
+                           help='本地 faster-whisper 模型目录，与 --model 二选一')
 
     def transcription_options(parser):
         model_options(parser)
-        parser.add_argument('-l', '--language', help='识别语言，如 zh、en 或 auto')
-        parser.add_argument('--cpu', action='store_true', help='强制使用 CPU')
+        parser.add_argument('-l', '--language', metavar='LANG',
+                            help='语音语言代码，如 zh、en；auto 自动识别\n默认读取 WHISPER_LANGUAGE，未设置用 auto')
+        parser.add_argument('--cpu', action='store_true',
+                            help='强制使用 CPU，默认自动选择设备\n也可设置 WHISPER_FORCE_CPU=true')
 
-    for name, desc in [('info', '查询单个视频'), ('list', '枚举 YouTube 频道或播放列表'),
-                       ('download', '下载视频，按调用者选择获取字幕或转写')]:
-        p = command(commands, name, desc, remote)
-        p.add_argument('url', metavar='URL')
-        if name == 'list':
-            p.add_argument('--limit', type=int, default=10, help='最多列出多少条（默认 10）')
-        else:
-            p.add_argument('--no-po-token', action='store_true', help='不连接验证服务')
-        if name == 'download':
-            p.add_argument('-o', '--output', type=Path, default=Path('.'), help='输出目录（默认当前目录）')
-            mode = p.add_mutually_exclusive_group()
-            mode.add_argument('--auto-transcribe', dest='auto_transcribe', action='store_true',
-                              help='缺字幕时转写，本地缺少模型时自动下载')
-            mode.add_argument('--no-transcribe', '--no-auto-transcribe', dest='auto_transcribe',
-                              action='store_false', help='获取现有字幕，不转写（默认，受 AUTO_TRANSCRIBE 控制）')
-            mode.add_argument('--no-subtitles', action='store_true', help='只下载视频，不获取或生成字幕')
-            p.set_defaults(auto_transcribe=None)
-            options = p.add_argument_group('自动转写选项')
-            transcription_options(options)
-            options.add_argument('--local-only', action='store_true', help='仅用已缓存的模型，缺失时报错')
-            options.add_argument('--source', choices=MODEL_SOURCES, help='本地无可用模型时的下载源，默认 huggingface')
+    def source_option(parser):
+        parser.add_argument('--source', choices=MODEL_SOURCES, metavar='SOURCE',
+                            help='缺少模型时的下载平台，默认 huggingface\n可选：' + '、'.join(MODEL_SOURCES) + '（魔搭）')
 
-    def output(parser):
-        parser.add_argument('-o', '--output', type=Path, required=True, help='输出文件')
+    def video_options(parser):
+        parser.add_argument('url', metavar='URL', help='单个视频的网址，不是频道或播放列表')
+        parser.add_argument('--no-po-token', action='store_true',
+                            help='跳过 YouTube 验证服务，默认在服务启用且可用时使用')
 
-    def interval(parser):
-        parser.add_argument('--start', type=timestamp, required=True, help='起点（秒或 HH:MM:SS）')
-        parser.add_argument('--end', type=timestamp, required=True, help='终点（秒或 HH:MM:SS）')
-        output(parser)
+    p = command(commands, 'info', '查询单个视频的信息，不下载视频', remote,
+                [f'info {video}', f'info {video} --json'],
+                '显示标题、频道、时长和网址；用 --json 获取更多字段。')
+    video_options(p)
+    p = command(commands, 'list', '列出 YouTube 频道或播放列表中的视频', remote,
+                ['list "https://www.youtube.com/@YouTube/videos" --limit 5'],
+                '只列出视频，不下载。查询单个视频请用 ytd info。')
+    p.add_argument('url', metavar='URL', help='YouTube 频道或播放列表的网址')
+    p.add_argument('--limit', type=int, default=10, metavar='N', help='最多列出的条数，必须是正整数，默认 10')
 
-    p = command(commands, 'clip', '剪辑视频片段', clip)
-    p.add_argument('input', type=Path, metavar='VIDEO')
-    interval(p)
-    subtitles = commands.add_parser('subtitle', help='提取、合并或烧录字幕').add_subparsers(
-        dest='action', required=True)
-    p = command(subtitles, 'extract', '从 VTT 提取片段并将时间归零，输出 SRT', extract)
-    p.add_argument('input', type=Path, metavar='VTT')
-    interval(p)
-    p = command(subtitles, 'merge', '按顺序合并两份 SRT，原文在上', merge)
-    p.add_argument('input', type=Path, metavar='ORIGINAL')
-    p.add_argument('second', type=Path, metavar='TRANSLATION')
-    output(p)
-    p = command(subtitles, 'burn', '将 SRT 字幕烧录到视频，输出 MP4', burn)
-    p.add_argument('input', type=Path, metavar='VIDEO')
-    p.add_argument('second', type=Path, metavar='SRT')
-    output(p)
-    p = command(commands, 'transcribe', '使用本地语音模型转写为 VTT', transcribe)
-    p.add_argument('input', type=Path, metavar='MEDIA')
-    p.add_argument('-o', '--output', type=Path, help='默认在输入文件旁生成同名 .vtt')
+    p = command(commands, 'download', '下载视频，可同时获取字幕或将语音转为字幕', remote,
+                [f'download {video} -o ./videos', f'download {video} --no-subtitles',
+                 f'download {video} --auto-transcribe -m base -l en'],
+                '默认尝试获取 YouTube 的中英文 VTT 字幕，其他网站默认只下载视频。\n'
+                '默认按最高 1080p 选择视频，可用 MAX_VIDEO_HEIGHT 设置高度上限。\n'
+                '三种字幕模式只能选一种。默认不转写，启用转写后才能使用下方的转写选项。\n'
+                '启用方式：加 --auto-transcribe 或设置 AUTO_TRANSCRIBE=true。\n'
+                '--source 不能与 --local-only 或 --model-path 同用。')
+    video_options(p)
+    p.add_argument('-o', '--output', type=Path, default=Path('.'), metavar='DIR', help='保存目录，默认当前目录')
+    mode = p.add_argument_group('字幕模式（可选）').add_mutually_exclusive_group()
+    mode.add_argument('--auto-transcribe', dest='auto_transcribe', action='store_true',
+                      help='缺字幕时转写，缺模型时下载\n可先运行 ytd setup --model base --yes 准备 base 模型')
+    mode.add_argument('--no-transcribe', '--no-auto-transcribe', dest='auto_transcribe',
+                      action='store_false', help='尝试获取已有字幕，但不转写')
+    mode.add_argument('--no-subtitles', action='store_true', help='只下载视频，不获取或生成字幕')
+    p.set_defaults(auto_transcribe=None)
+    options = p.add_argument_group('自动转写选项')
+    transcription_options(options)
+    options.add_argument('--local-only', action='store_true', help='只用本地模型，缺失时报错，不下载模型')
+    source_option(options)
+
+    def output(parser, target, *, interval=False):
+        required = parser.add_argument_group('必填选项')
+        if interval:
+            required.add_argument('--start', type=timestamp, required=True, metavar='TIME',
+                                  help='起点，非负秒数、MM:SS 或 HH:MM:SS，支持小数秒')
+            required.add_argument('--end', type=timestamp, required=True, metavar='TIME',
+                                  help='终点，格式同 --start，必须大于起点，不是时长')
+        required.add_argument('-o', '--output', type=Path, required=True, metavar='FILE',
+                              help=target + '，不能覆盖输入文件')
+
+    p = command(commands, 'clip', '按时间剪辑视频片段', clip,
+                ['clip input.mp4 --start 10 --end 60 -o clip.mp4',
+                 'clip "my video.mp4" --start 00:01:20.5 --end 00:02:00 -o part.mp4'],
+                '按指定起止时间重新编码。例如从第 10 秒剪到第 60 秒，得到 50 秒片段。')
+    p.add_argument('input', type=Path, metavar='VIDEO', help='本地视频文件，如 input.mp4')
+    output(p, '输出视频文件，建议使用 .mp4', interval=True)
+
+    subtitle = commands.add_parser(
+        'subtitle', help='提取、合并或烧录字幕',
+        description='提取、合并或烧录字幕。查看单项用法：ytd subtitle 子命令 --help。',
+        examples=['subtitle extract input.vtt --start 10 --end 60 -o clip.srt',
+                  'subtitle merge clip.srt zh.srt -o both.srt',
+                  'subtitle burn clip.mp4 both.srt -o result.mp4'])
+    subtitles = subtitle.add_subparsers(dest='action', title='字幕子命令', metavar='ACTION', required=True)
+    p = command(subtitles, 'extract', '从 VTT 提取指定时段的字幕并保存为 SRT', extract,
+                ['subtitle extract input.vtt --start 10 --end 60 -o clip.srt'],
+                '时间以片段起点为零。给剪辑配字幕时，请与 ytd clip 使用相同的起止时间。')
+    p.add_argument('input', type=Path, metavar='VTT', help='原视频的 VTT 字幕文件')
+    output(p, '输出 SRT 字幕文件', interval=True)
+    p = command(subtitles, 'merge', '按条目顺序合并两份 SRT 字幕', merge,
+                ['subtitle merge en.srt zh.srt -o both.srt'],
+                '沿用原文时间轴，原文在上、译文在下。不自动翻译或按时间匹配。\n'
+                '请事先逐条对齐两份字幕；条数不同时只保留配对成功的部分。')
+    p.add_argument('input', type=Path, metavar='ORIGINAL', help='第一份 SRT 文件，提供原文和时间轴')
+    p.add_argument('second', type=Path, metavar='TRANSLATION', help='第二份 SRT 文件，提供对应译文')
+    output(p, '输出双语 SRT 字幕文件')
+    p = command(subtitles, 'burn', '将 SRT 字幕烧录到视频画面中', burn,
+                ['subtitle burn clip.mp4 both.srt -o result.mp4'],
+                '字幕成为画面的一部分，播放时不能关闭。需 FFmpeg 支持字幕滤镜，可用 ytd doctor 检查。')
+    p.add_argument('input', type=Path, metavar='VIDEO', help='本地视频文件，如 clip.mp4')
+    p.add_argument('second', type=Path, metavar='SRT', help='与视频时间对应的 SRT 字幕文件')
+    output(p, '输出 MP4 视频文件')
+
+    p = command(commands, 'transcribe', '把本地音视频中的语音转成 VTT 字幕', transcribe,
+                ['transcribe audio.wav -m base -l zh -o speech.vtt', 'transcribe video.mp4 --model-path ./model --cpu'],
+                '只使用本地模型，不自动下载。首次使用可先运行 ytd setup --model base --yes，\n'
+                '然后用 -m base 选择该模型。')
+    p.add_argument('input', type=Path, metavar='MEDIA', help='本地音频或视频文件，如 audio.wav 或 video.mp4')
+    p.add_argument('-o', '--output', type=Path, metavar='FILE',
+                   help='输出 VTT 文件，默认在输入文件旁生成同名 .vtt\n不能覆盖输入文件')
     transcription_options(p)
-    p = command(commands, 'doctor', '检查各项功能是否可用，不安装依赖',
-                lambda a: doctor(selected_model(a)))
+    p = command(commands, 'doctor', '检查运行环境并列出可用命令，不安装依赖',
+                lambda a: doctor(selected_model(a)), ['doctor', 'doctor -m base', 'doctor --model-path ./model --json'],
+                '检查工具、验证服务和本地语音模型。缺少某项不代表所有功能都不可用。\n'
+                '如需补齐依赖，运行 ytd setup 预览安装计划。')
     model_options(p)
-    p = command(commands, 'setup', '预览缺失项和安装计划，只有 --yes 才执行',
-                run_setup)
-    p.add_argument('--model', choices=MODEL_SIZES, help='额外准备语音识别组件和指定模型')
-    p.add_argument('--source', choices=MODEL_SOURCES, help='本地无可用模型时的下载源，默认 huggingface')
-    p.add_argument('--yes', action='store_true', help='确认安装计划，不交互')
+    p = command(commands, 'setup', '预览或安装运行所需的组件', run_setup,
+                ['setup', 'setup --yes', 'setup --model base --source modelscope --yes'],
+                '默认只预览。加 --yes 后复用已有组件、补齐缺失项并保存配置。\n'
+                '默认不安装语音模型。--source 必须与 --model 一起使用。')
+    model_option(p, '额外准备语音识别组件和指定模型', '--model')
+    source_option(p)
+    p.add_argument('--yes', action='store_true', help='确认执行安装计划，不再询问')
     return root
 
 

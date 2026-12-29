@@ -1,7 +1,9 @@
 """从项目外启动真实入口；外站和大模型用本地替身，不触网。"""
+import argparse
 import json
 import os
 from pathlib import Path
+import shlex
 import shutil
 import subprocess
 import sys
@@ -11,6 +13,7 @@ from unittest.mock import patch
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
+import ytd_cli
 import ytd_deps
 
 VIDEO = 'https://youtu.be/Ckt1cj0xjRM'
@@ -72,6 +75,38 @@ class CommandTests(unittest.TestCase):
                      ['clip', 'input', '--start', '2', '--end', '1', '-o', 'out']]:
             with self.subTest(args=args):
                 self.assertTrue(self.invoke(*args, '--json', status=2))
+
+    def test_help_covers_every_argument_and_examples_parse(self):
+        root = ytd_cli.build_parser()
+
+        def check(parser, path):
+            page = self.invoke(*path, '--help')
+            self.assertEqual(page, self.invoke(*path, '-h'))
+            self.assertTrue(page.startswith('用法：' + ' '.join(['ytd', *path]) + ' '), page)
+            self.assertIn('示例：\n  ytd ', page)
+            for action in parser._actions:
+                if isinstance(action, argparse._SubParsersAction):
+                    for name, child in action.choices.items():
+                        self.assertIn(name, page)
+                        check(child, [*path, name])
+                    continue
+                self.assertTrue(action.help and action.help != argparse.SUPPRESS, action.dest)
+                for flag in action.option_strings or [action.metavar]:
+                    self.assertIn(flag, page)
+            # 只解析示例，避免实际安装、下载或更新。
+            for example in page.split('示例：\n', 1)[1].strip().splitlines():
+                with self.subTest(example=example):
+                    program, *args = shlex.split(example)
+                    self.assertEqual(program, 'ytd')
+                    if '--help' in args:
+                        self.assertIn('示例：', self.invoke(*args))
+                    else:
+                        parsed = root.parse_args(args)
+                        if parsed.command == 'download':
+                            ytd_cli.validate_download_options(parsed)
+
+        with patch.dict(os.environ, AUTO_TRANSCRIBE='false'):
+            check(root, [])
 
     def fake_downloader(self):
         self.executable('yt-dlp', '''import json, sys

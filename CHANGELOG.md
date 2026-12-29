@@ -2,6 +2,11 @@
 
 记录面向用户和第三方调用者的改动。版本号和打包方式见 [版本规则](VERSIONING.md)。更早的脚本修复记录见 [FIXES_AND_IMPROVEMENTS.md](FIXES_AND_IMPROVEMENTS.md)。
 
+## 0.1.2
+
+- `ytd --help` 和各级命令的 `-h`、`--help` 改为中文说明，补全必填参数、输入输出格式、默认值、可选值和参数使用限制。
+- 每个命令都附带示例，可直接从终端查看下载、剪辑、字幕处理、转写、环境配置和在线更新的用法。
+
 ## 0.1.1
 
 - 推送版本标签后，GitHub Actions 自动测试并发布 Linux amd64 的 DEB、TAR.GZ 和校验文件。
