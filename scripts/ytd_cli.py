@@ -14,8 +14,7 @@ import sys
 from utils import classify_youtube_url, time_to_seconds
 from ytd_deps import DependencyError, doctor, ffmpeg_path, local_model, setup
 from ytd_version import product_version, version_info
-
-MODELS = ('tiny', 'base', 'small', 'medium', 'large', 'large-v3')
+from whisper_cache import MODEL_SIZES, MODEL_SOURCES
 
 
 class Parser(argparse.ArgumentParser):
@@ -48,8 +47,13 @@ def build_parser():
 
     command(commands, 'version', '显示产品和接口版本、平台及打包信息', lambda a: version_info())
 
+    def model_options(parser):
+        group = parser.add_mutually_exclusive_group()
+        group.add_argument('-m', '--model', choices=MODEL_SIZES, help='默认读取 WHISPER_MODEL，否则使用 large')
+        group.add_argument('--model-path', type=Path, help='只使用指定的本地 faster-whisper 模型目录')
+
     def transcription_options(parser):
-        parser.add_argument('-m', '--model', choices=MODELS, help='默认读取 WHISPER_MODEL，否则使用 large')
+        model_options(parser)
         parser.add_argument('-l', '--language', help='识别语言，如 zh、en 或 auto')
         parser.add_argument('--cpu', action='store_true', help='强制使用 CPU')
 
@@ -73,6 +77,7 @@ def build_parser():
             options = p.add_argument_group('自动转写选项')
             transcription_options(options)
             options.add_argument('--local-only', action='store_true', help='仅用已缓存的模型，缺失时报错')
+            options.add_argument('--source', choices=MODEL_SOURCES, help='本地无可用模型时的下载源，默认 huggingface')
 
     def output(parser):
         parser.add_argument('-o', '--output', type=Path, required=True, help='输出文件')
@@ -103,13 +108,26 @@ def build_parser():
     p.add_argument('-o', '--output', type=Path, help='默认在输入文件旁生成同名 .vtt')
     transcription_options(p)
     p = command(commands, 'doctor', '检查各项功能是否可用，不安装依赖',
-                lambda a: doctor(a.model or os.getenv('WHISPER_MODEL', 'large')))
-    p.add_argument('--model', choices=MODELS, help='检查指定的本地模型')
+                lambda a: doctor(selected_model(a)))
+    model_options(p)
     p = command(commands, 'setup', '预览缺失项和安装计划，只有 --yes 才执行',
-                lambda a: setup(a.model, a.yes))
-    p.add_argument('--model', choices=MODELS, help='额外准备语音识别组件和指定模型')
+                run_setup)
+    p.add_argument('--model', choices=MODEL_SIZES, help='额外准备语音识别组件和指定模型')
+    p.add_argument('--source', choices=MODEL_SOURCES, help='本地无可用模型时的下载源，默认 huggingface')
     p.add_argument('--yes', action='store_true', help='确认安装计划，不交互')
     return root
+
+
+def selected_model(args):
+    if args.model_path:
+        return str(args.model_path.expanduser().resolve())
+    return args.model or os.getenv('WHISPER_MODEL', 'large')
+
+
+def run_setup(args):
+    if args.source and not args.model:
+        raise ValueError('--source 需要指定 --model')
+    return setup(args.model, args.yes, args.source or 'huggingface')
 
 
 def validate_download_options(args):
@@ -120,8 +138,11 @@ def validate_download_options(args):
         if value not in ('true', 'false'):
             raise ValueError('AUTO_TRANSCRIBE 必须为 true 或 false')
         args.auto_transcribe = value == 'true'
-    if not args.auto_transcribe and (args.model or args.language is not None or args.cpu or args.local_only):
-        raise ValueError('--model、--language、--cpu 和 --local-only 需要启用 --auto-transcribe')
+    if not args.auto_transcribe and (args.model or args.model_path or args.source or
+                                     args.language is not None or args.cpu or args.local_only):
+        raise ValueError('模型、下载源、语言及转写选项需要启用 --auto-transcribe')
+    if args.source and (args.local_only or args.model_path):
+        raise ValueError('--source 不能与 --local-only 或 --model-path 一起使用')
     if args.language is not None and not re.fullmatch(r'auto|[a-z]{2,3}', args.language, re.I):
         raise ValueError('--language 需要语言代码或 auto')
 
@@ -147,15 +168,16 @@ def remote(args):
 
     def generate(video_path, output_dir):
         # 只有视频下载成功且没有现成字幕时，才检查转写依赖。
-        model = args.model or os.getenv('WHISPER_MODEL', 'large')
-        if args.local_only:
+        model = selected_model(args)
+        if args.local_only or args.model_path:
             local_model(model)
         elif find_spec('faster_whisper') is None:
             raise DependencyError(f'缺少语音识别组件，请运行 ytd setup --model {model}；视频已保存：{video_path}')
         path = backend.generate_subtitle_with_whisper(
             video_path, output_dir, model=model, language=args.language,
             cpu=args.cpu or os.getenv('WHISPER_FORCE_CPU', '').lower() == 'true',
-            local_only=args.local_only, allow_install=False,
+            local_only=bool(args.local_only or args.model_path), allow_install=False,
+            source=args.source or 'huggingface',
         )
         if not path:
             raise RuntimeError(f'模型 {model} 准备或转写失败，视频已保存：{video_path}')
@@ -194,16 +216,16 @@ def burn(args):
 
 def transcribe(args):
     import whisper_gpu
-    model = args.model or os.getenv('WHISPER_MODEL', 'large')
+    model = selected_model(args)
     language = args.language or os.getenv('WHISPER_LANGUAGE', 'auto')
-    local_model(model)
+    directory = local_model(model)
     if args.cpu or os.getenv('WHISPER_FORCE_CPU', '').lower() == 'true':
         device, index = 'cpu', -1
     else:
         device, index = whisper_gpu.select_best_gpu(min_memory_mb=int(os.getenv('WHISPER_MIN_MEMORY', '4096')))
     args.output.parent.mkdir(parents=True, exist_ok=True)
     if not whisper_gpu.transcribe(str(args.input), str(args.output), device, index,
-                                  model, language, local_only=True):
+                                  str(directory), language, local_only=True):
         raise RuntimeError('语音转写失败，详见标准错误')
     return {'subtitle_path': str(args.output), 'model': model, 'device': device}
 
@@ -245,10 +267,14 @@ def display(data):
         for name, item in data['checks'].items():
             state = '可用' if item['available'] else '不可用'
             print(f"{name}: {state} {item['version'] or ''} {item['hint']}".rstrip())
+            if name == 'model' and item.get('path'):
+                print(f"模型来源：{item['source']}，目录：{item['path']}")
         print('可用命令：' + '、'.join(k for k, v in data['features'].items() if v))
         if 'plan' in data:
             plan = data['plan']
-            items = plan['packages'] + ([plan['model']] if plan['model'] else [])
+            items = list(plan['packages'])
+            if plan['model']:
+                items.append(f"{plan['model']}（{plan['source']}）")
             if items:
                 print(('已准备：' if data['confirmed'] else '待准备（加 --yes 确认）：') + '、'.join(items))
             else:

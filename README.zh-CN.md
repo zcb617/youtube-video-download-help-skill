@@ -156,6 +156,22 @@ ytd transcribe input.mp4 --model base -o input.vtt
 - 剪辑和字幕提取均接受秒数或 `HH:MM:SS`，支持小数秒。提取时按片段起点重新计时。合并按顺序配对，条数不等时截断至较短一侧并发出警告。请使用新的输出文件名，已有目标文件可能被覆盖。
 - 任何命令都可加 `--json`。标准输出只有一个对象：成功为 `{"ok":true,"data":{...}}`，失败为 `{"ok":false,"error":{"code":"...","message":"..."}}`。日志在标准错误，调用方不要合并两路输出。退出码：`0` 成功、`1` 执行失败、`2` 参数错误、`3` 缺少依赖。`doctor` 成功表示检查完成，按 `data.features` 判断具体功能，`setup` 的自动安装计划见 `data.plan`。
 
+### 复用已有的语音模型
+
+按模型名转写时，先查 Hugging Face，再查魔搭（ModelScope）。找到所需文件就直接读取，不复制到 ytd 目录。即使指定了下载源，也会先查两边。只需使用魔搭已有权重时，不必安装魔搭下载组件。
+
+```bash
+ytd doctor --model medium                         # 显示命中的平台和目录
+ytd setup --model medium --source modelscope      # 只看计划，确认后加 --yes
+ytd transcribe input.mp4 --model-path /data/faster-whisper-medium
+ytd download "$URL" --auto-transcribe --model medium --source modelscope
+```
+
+- Hugging Face 使用标准缓存（通常为 `~/.cache/huggingface/hub`），支持 `HF_HOME` 和 `HF_HUB_CACHE`；魔搭使用 `MODELSCOPE_CACHE` 或默认的 `~/.cache/modelscope/hub`，兼容 `models/<发布者>/<仓库>` 和旧版 `<发布者>/<仓库>` 布局。打包版也应使用当前用户的公共缓存，不要随卸载清理。
+- 自动查找名为 `faster-whisper-<规格>` 的模型仓库，`large` 与 `large-v3` 共用一份权重。需要适用于 faster-whisper 的 CTranslate2 格式，不能直接使用原始 Whisper 或 whisper.cpp 权重。其他目录可用 `--model-path` 指定；该选项与 `--model` 互斥，目录不完整时报错，不会下载替代模型。
+- `doctor --json` 的 `data.checks.model` 返回命中来源 `source` 和目录 `path`。检查的是必要文件是否就绪，不代表模型一定能加载；转写功能还需要可用的 faster-whisper。
+- `setup --model` 和 `download --auto-transcribe` 支持 `--source huggingface`（默认）或 `--source modelscope`。两个缓存都缺失才通过对应平台下载到标准缓存。首次从魔搭下载可用 `setup --model ... --source modelscope --yes` 准备依赖。仅本地模式不需要指定下载源。
+
 ### 旧脚本：按网址下载单个视频
 
 ```bash

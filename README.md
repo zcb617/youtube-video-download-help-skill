@@ -257,6 +257,8 @@ ffmpeg -filters | findstr subtitles
 
 ## Usage
 
+For transcription, `ytd` reuses compatible faster-whisper weights from the Hugging Face and ModelScope caches, in that order. `ytd doctor --model base` shows the selected location. `ytd setup --model base --source modelscope --yes` downloads from ModelScope only if neither cache has the model. The default download source is Hugging Face. Use `ytd transcribe input.mp4 --model-path /path/to/model` for an explicit local directory.
+
 Use `ytd --version` for the product version or `ytd version --json` for the API version and build details. Before changing versions or packaging, see [Versioning and release rules](VERSIONING.md), [Changelog](CHANGELOG.md) and the [CLI roadmap](CLI_ROADMAP.md).
 
 ### Download one video by URL

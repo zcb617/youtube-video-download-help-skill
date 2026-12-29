@@ -482,7 +482,7 @@ def download_video(url: str, output_dir: str = None,
 def generate_subtitle_with_whisper(video_path: str, output_dir: Path,
                                    language: str = None, *, model: str = None,
                                    cpu: bool = False, local_only: bool = False,
-                                   allow_install: bool = True) -> str:
+                                   allow_install: bool = True, source: str = 'huggingface') -> str:
     """准备和转写使用同一模型；下载模型不计入转写时限。"""
     try:
         whisper_script = Path(__file__).parent / 'whisper_gpu.py'
@@ -494,15 +494,15 @@ def generate_subtitle_with_whisper(video_path: str, output_dir: Path,
         output_path = output_dir / f'{video_name}.whisper.vtt'
         whisper = [sys.executable, str(whisper_script)]
         if model:
-            whisper.extend(['--model', model])
+            whisper.extend(['--model-path' if Path(model).is_absolute() else '--model', model])
         if not local_only:
-            print("   🤖 正在检查 Whisper 模型，首次使用时需要下载...")
-            prepare = whisper + ['--prepare-model']
+            print("   🤖 正在检查本地 Whisper 模型，缺失时才下载...")
+            prepare = whisper + ['--prepare-model', '--source', source]
             if not allow_install:
                 prepare.append('--no-install')
             prepared = subprocess.run(prepare, capture_output=True, text=True)
             if prepared.returncode:
-                print("   ⚠️  Whisper 模型准备失败，请检查依赖、WHISPER_MODEL、网络和磁盘空间。")
+                print(f"   ⚠️  Whisper 模型准备失败: {sanitize_sensitive_text(prepared.stderr.strip())}")
                 return None
 
         command = whisper + [video_path, '--local-only', '-o', str(output_path)]

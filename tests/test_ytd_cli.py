@@ -28,6 +28,7 @@ class CommandTests(unittest.TestCase):
         (self.bin / 'python3').symlink_to(sys.executable)
         self.env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}",
                         PYTHONPATH=str(self.cwd), PYTHON_DOTENV_DISABLED='1',
+                        HF_HUB_CACHE=str(self.cwd / 'hf'), MODELSCOPE_CACHE=str(self.cwd / 'ms'),
                         PO_TOKEN_ENABLED='false', YT_DLP_PROXY='', FFMPEG_PATH='', AUTO_TRANSCRIBE='false')
 
     def executable(self, name, body):
@@ -233,6 +234,52 @@ class WhisperModel:
         path = self.invoke(*args)['subtitle_path']
         self.assertIn('00:00:00.000 --> 00:00:01.500\nHello', Path(path).read_text())
 
+    def test_shared_modelscope_cache_across_commands(self):
+        self.fake_downloader()
+        (self.cwd / 'faster_whisper.py').write_text('''from pathlib import Path
+from types import SimpleNamespace
+
+def download_model(name, local_files_only=False):
+    assert local_files_only, 'unexpected download'
+    raise FileNotFoundError()
+
+class WhisperModel:
+    def __init__(self, path, device, local_files_only, compute_type):
+        assert local_files_only and Path(path).name == 'faster-whisper-base'
+
+    def transcribe(self, path, language, beam_size):
+        return [SimpleNamespace(start=0., end=1., text='cached')], SimpleNamespace()
+''')
+        folder = self.cwd / 'ms/models/Systran/faster-whisper-base'
+        folder.mkdir(parents=True)
+        for name in ['model.bin', 'config.json', 'tokenizer.json', 'vocabulary.txt']:
+            (folder / name).write_bytes(b'fake')
+        data = self.invoke('doctor', '--model', 'base', '--json')['checks']['model']
+        self.assertEqual((data['source'], data['path']), ('modelscope', str(folder)))
+        plan = self.invoke('setup', '--model', 'base', '--source', 'modelscope', '--json')['plan']
+        self.assertIsNone(plan['model'])
+        self.assertNotIn('modelscope', plan['packages'])
+        (self.cwd / 'audio.wav').touch()
+        self.invoke('transcribe', 'audio.wav', '--model', 'base', '--cpu', '--json')
+        self.invoke('transcribe', 'audio.wav', '--model-path', str(folder), '--cpu', '--json')
+        for flags in [('--model', 'base'), ('--model-path', str(folder))]:
+            data = self.invoke('download', VIDEO, '--auto-transcribe', '--cpu', *flags, '--json')
+            self.assertIn('cached', Path(data['subtitle_path']).read_text())
+        self.assertFalse((self.cwd / 'hf').exists())
+        self.invoke('setup', '--source', 'modelscope', '--json', status=2)
+        self.invoke('download', VIDEO, '--auto-transcribe', '--source', 'modelscope', '--local-only',
+                    '--json', status=2)
+
+    def test_modelscope_download_plan_requires_confirmation(self):
+        checks = {name: {'available': name not in ('model', 'modelscope')} for name in
+                  ('python-dotenv', 'yt-dlp', 'faster-whisper', 'model', 'modelscope')}
+        with patch.object(ytd_deps, 'doctor', return_value={'checks': checks}), \
+                patch.object(subprocess, 'run') as run, patch('whisper_gpu.prepare_model') as prepare:
+            plan = ytd_deps.setup('base', False, 'modelscope')['plan']
+            self.assertEqual(plan, {'model': 'base', 'source': 'modelscope', 'packages': ['modelscope']})
+            run.assert_not_called()
+            prepare.assert_not_called()
+
     def test_setup_installs_only_after_confirmation(self):
         def report(ready):
             return {'checks': {name: {'available': ready} for name in
@@ -246,4 +293,4 @@ class WhisperModel:
             run.return_value.returncode = 0
             ytd_deps.setup('base', True)
             self.assertEqual(run.call_args.args[0][-3:], ['python-dotenv', 'yt-dlp', 'faster-whisper'])
-            prepare.assert_called_once_with('base')
+            prepare.assert_called_once_with('base', source='huggingface')

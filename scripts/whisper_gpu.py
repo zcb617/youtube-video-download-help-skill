@@ -15,6 +15,11 @@ import json
 from pathlib import Path
 from typing import Optional, Tuple, List
 
+if __package__:
+    from .whisper_cache import MODEL_SIZES, MODEL_SOURCES, prepare_model
+else:
+    from whisper_cache import MODEL_SIZES, MODEL_SOURCES, prepare_model
+
 # 尝试加载 python-dotenv - 从 skill 目录的 .env 文件加载
 try:
     from dotenv import load_dotenv
@@ -146,40 +151,6 @@ def check_and_install_whisper() -> bool:
             return False
 
 
-def model_files_ready(directory: Path, model_size: str) -> bool:
-    """首次下载中断也会留下缓存目录，不能只检查目录是否存在。"""
-    def present(name):
-        path = directory / name
-        return path.is_file() and path.stat().st_size > 0
-
-    required = ['model.bin', 'config.json', 'tokenizer.json']
-    if model_size in ('large', 'large-v3'):
-        required.append('preprocessor_config.json')  # large-v3 使用 128 个频带。
-    return all(present(name) for name in required) and (present('vocabulary.txt') or present('vocabulary.json'))
-
-
-def prepare_model(model_size: str, *, local_only: bool = False) -> Path:
-    """优先离线检查指定模型；计时转写阶段绝不补下载。"""
-    from faster_whisper import download_model
-
-    if Path(model_size).is_dir():
-        directory = Path(model_size)
-    else:
-        try:
-            directory = Path(download_model(model_size, local_files_only=True))
-        except FileNotFoundError:
-            directory = None
-        if directory is not None and model_files_ready(directory, model_size):
-            return directory
-        if local_only:
-            raise RuntimeError(f'本地模型缺失或不完整: {model_size}')
-        print(f'本地模型缺失或不完整，正在下载: {model_size}', flush=True)
-        directory = Path(download_model(model_size))
-    if not model_files_ready(directory, model_size):
-        raise RuntimeError(f'本地模型缺失或不完整: {model_size}')
-    return directory
-
-
 def normalize_language(language: Optional[str]) -> Optional[str]:
     """auto、空字符串和 None 均表示让 Whisper 自行检测语言。"""
     if language is None or not language.strip() or language.strip().lower() == 'auto':
@@ -189,7 +160,8 @@ def normalize_language(language: Optional[str]) -> Optional[str]:
 
 def transcribe(video_path: str, output_path: str, device: str, gpu_index: int,
                model_size: str = 'large', language: Optional[str] = 'auto',
-               transcript_report: Optional[str] = None, *, local_only: bool = False) -> bool:
+               transcript_report: Optional[str] = None, *, local_only: bool = False,
+               source: str = 'huggingface') -> bool:
     """执行转录；机器调用的报告只在完整迭代后生成，不隐式安装组件。"""
     if not local_only and transcript_report is None and not check_and_install_whisper():
         return False
@@ -208,7 +180,7 @@ def transcribe(video_path: str, output_path: str, device: str, gpu_index: int,
     print(f"\n加载模型: {model_size}, 设备: {device}")
 
     try:
-        directory = prepare_model(model_size, local_only=local_only)
+        directory = prepare_model(model_size, local_only=local_only, source=source)
         model = WhisperModel(str(directory), device=device, local_files_only=True,
                              compute_type='int8' if device == 'cpu' else 'float16')
 
@@ -282,9 +254,11 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('--no-install', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('-o', '--output', help='输出字幕文件路径 (默认: 视频名.vtt)')
     parser.add_argument('-g', '--gpu', type=int, help='指定 GPU 索引 (如: 0, 1)')
-    parser.add_argument('-m', '--model', default=os.getenv('WHISPER_MODEL', 'large'),
-                       choices=['tiny', 'base', 'small', 'medium', 'large', 'large-v3'],
-                       help='Whisper 模型大小 (默认: large)')
+    model = parser.add_mutually_exclusive_group()
+    model.add_argument('-m', '--model', choices=MODEL_SIZES, help='Whisper 模型大小 (默认: large)')
+    model.add_argument('--model-path', type=Path, help='只使用指定的本地模型目录')
+    parser.add_argument('--source', choices=MODEL_SOURCES, default='huggingface',
+                        help='准备模型时本地缺失才使用的下载源')
     parser.add_argument('-l', '--language', default=os.getenv('WHISPER_LANGUAGE', 'auto'),
                        help='识别语言 (默认: auto，自动检测；可指定 zh、en 等)')
     parser.add_argument('--min-memory', type=int,
@@ -298,14 +272,16 @@ def build_parser() -> argparse.ArgumentParser:
 def main():
     parser = build_parser()
     args = parser.parse_args()
+    args.model = (str(args.model_path.expanduser().resolve()) if args.model_path else
+                  args.model or os.getenv('WHISPER_MODEL', 'large'))
 
     if args.prepare_model:
         if not args.no_install and not check_and_install_whisper():
             sys.exit(1)
         try:
-            prepare_model(args.model)
-        except ImportError:
-            sys.exit('❌ faster_whisper 导入失败')
+            prepare_model(args.model, source=args.source)
+        except ImportError as exc:
+            sys.exit(f'❌ 模型依赖不可用: {exc}')
         except Exception as exc:
             sys.exit(f'❌ 模型准备失败: {exc}')
         print(f'✅ 模型已就绪: {args.model}')
@@ -342,7 +318,7 @@ def main():
     # 执行转录
     success = transcribe(args.video, output_path, device, gpu_index,
                         args.model, language, transcript_report=args.transcript_report,
-                        local_only=args.local_only)
+                        local_only=args.local_only, source=args.source)
 
     sys.exit(0 if success else 1)
 

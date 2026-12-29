@@ -7,6 +7,7 @@ import sys
 from importlib import metadata
 
 from burn_subtitles import check_libass_support
+from whisper_cache import MODEL_SIZES, find_cached_model
 
 
 class DependencyError(RuntimeError):
@@ -25,9 +26,11 @@ def ffmpeg_path(burn=False):
 def local_model(name):
     from whisper_gpu import prepare_model
     try:
+        from faster_whisper import WhisperModel  # 检查转写组件本身是否可加载
         return prepare_model(name, local_only=True)
     except (ImportError, OSError, RuntimeError) as exc:
-        raise DependencyError(f'转写组件或模型不可用，请运行 ytd setup --model {name}：{exc}') from exc
+        hint = f'请运行 ytd setup --model {name}' if name in MODEL_SIZES else '请检查转写组件和指定的模型目录'
+        raise DependencyError(f'转写组件或模型不可用，{hint}：{exc}') from exc
 
 
 def _version(*cmd):
@@ -70,35 +73,39 @@ def doctor(model):
         from download_video import check_po_token_server
         running = check_po_token_server(os.getenv('PO_TOKEN_PROVIDER_URL', 'http://127.0.0.1:4416'))
     check('po-token', None, '验证服务未启用或未运行，按需运行 start_po_token_service.sh', running)
-    hint = f'运行 ytd setup --model {model} --yes'
+    hint = f'运行 ytd setup --model {model} --yes' if model in MODEL_SIZES else '需要安装 faster-whisper'
     whisper = check('faster-whisper', _package('faster-whisper'), hint)
-    ready = False
-    if whisper:
-        try:
-            local_model(model)
-            ready = True
-        except (DependencyError, ValueError) as exc:
-            hint = str(exc)
-    check('model', model, hint, ready)
+    check('modelscope', _package('modelscope'), '仅从魔搭下载新模型时需要')
+    try:
+        cached = find_cached_model(model)
+    except (RuntimeError, ValueError) as exc:
+        cached, hint = None, str(exc)
+    check('model', model, hint, cached is not None)
+    if cached:
+        checks['model'].update(source=cached.source, path=str(cached.path))
     features = {
         'info': downloader and dotenv, 'list': downloader and dotenv,
         'download': downloader and dotenv, 'clip': ffmpeg,
         'subtitle extract': True, 'subtitle merge': True, 'subtitle burn': burn,
-        'transcribe': ready,
+        'transcribe': whisper and cached is not None,
     }
     return {'checks': checks, 'features': features}
 
 
-def setup(model, yes):
+def setup(model, yes, source='huggingface'):
     """默认只列计划。显式指定模型才准备语音识别，其余系统组件仅提示。"""
     name = model or os.getenv('WHISPER_MODEL', 'large')
     report = doctor(name)
     packages = ['python-dotenv', 'yt-dlp']
     if model:
         packages.append('faster-whisper')
-    missing = [p for p in packages if not report['checks'][p]['available']]
     prepare = model if model and not report['checks']['model']['available'] else None
+    if prepare and source == 'modelscope':
+        packages.append('modelscope')
+    missing = [p for p in packages if not report['checks'][p]['available']]
     plan = {'packages': missing, 'model': prepare}
+    if prepare:
+        plan['source'] = source
     if yes and missing:
         command = [sys.executable, '-m', 'pip', 'install', '--no-input']
         if sys.prefix == sys.base_prefix:
@@ -108,7 +115,7 @@ def setup(model, yes):
             raise RuntimeError('安装失败，请检查 pip 和网络，或在 Python 虚拟环境中重试')
     if yes and prepare:
         from whisper_gpu import prepare_model
-        prepare_model(prepare)
+        prepare_model(prepare, source=source)
     if yes and (missing or prepare):
         report = doctor(name)
         for item in missing + (['model'] if prepare else []):

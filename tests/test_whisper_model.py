@@ -12,6 +12,7 @@ from unittest.mock import Mock, call, patch
 sys.path.insert(0, str(Path(__file__).resolve().parents[1] / 'scripts'))
 import download_video as downloader
 import whisper_gpu as whisper
+from whisper_cache import find_cached_model
 
 
 class WhisperModelTests(unittest.TestCase):
@@ -21,7 +22,17 @@ class WhisperModelTests(unittest.TestCase):
         self.root = Path(temp.name)
         self.download = Mock(return_value=str(self.root))
         module = Mock(download_model=self.download)
-        modules = patch.dict(sys.modules, {'faster_whisper': module})
+        self.hf = self.root / 'hf'
+        self.ms = self.root / '魔搭 缓存'
+        env = patch.dict(os.environ, MODELSCOPE_CACHE=str(self.ms))
+        env.start()
+        self.addCleanup(env.stop)
+        self.snapshot = Mock()
+        modules = patch.dict(sys.modules, {
+            'faster_whisper': module,
+            'huggingface_hub.constants': Mock(HF_HUB_CACHE=str(self.hf)),
+            'modelscope.hub.snapshot_download': Mock(snapshot_download=self.snapshot),
+        })
         modules.start()
         self.addCleanup(modules.stop)
         for name in ('model.bin', 'config.json', 'tokenizer.json', 'vocabulary.txt'):
@@ -51,6 +62,67 @@ class WhisperModelTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             whisper.prepare_model('base', local_only=True)
         self.download.assert_called_once_with('base', local_files_only=True)
+
+    def cached_files(self, folder):
+        folder.mkdir(parents=True)
+        for name in ('model.bin', 'config.json', 'tokenizer.json', 'vocabulary.json'):
+            (folder / name).write_bytes(b'test')
+        return folder
+
+    def test_hf_snapshot_without_main_and_local_priority_over_download_source(self):
+        self.download.side_effect = FileNotFoundError()
+        hf = self.cached_files(self.hf / 'models--Systran--faster-whisper-base/snapshots/abc')
+        ms = self.cached_files(self.ms / 'models/Systran/faster-whisper-base')
+        self.assertEqual(whisper.prepare_model('base', source='modelscope'), hf)
+        (hf / 'tokenizer.json').unlink()
+        self.assertEqual(whisper.prepare_model('base'), ms)
+        self.assertTrue(all(c == call('base', local_files_only=True) for c in self.download.call_args_list))
+        self.snapshot.assert_not_called()
+
+    def test_modelscope_legacy_and_large_alias_require_complete_files(self):
+        self.download.side_effect = FileNotFoundError()
+        ms = self.cached_files(self.ms / 'pengzhendong/faster-whisper-large-v3')
+        self.cached_files(self.ms / 'models/Systran/faster-whisper-base.en')
+        with self.assertRaises(RuntimeError):
+            whisper.prepare_model('large', local_only=True)
+        (ms / 'preprocessor_config.json').write_text('{}')
+        for size in ('large', 'large-v3'):
+            self.assertEqual(find_cached_model(size), ('modelscope', ms))
+        self.assertIsNone(find_cached_model('base'))
+        self.assertFalse((self.ms / 'models/pengzhendong').exists())
+        self.snapshot.assert_not_called()
+
+    def test_hf_home_without_python_libraries_and_incomplete_large_file(self):
+        hf = self.cached_files(self.hf / 'hub/models--Systran--faster-whisper-base/snapshots/abc')
+        ms = self.cached_files(self.ms / 'models/Systran/faster-whisper-base')
+        with patch.dict(sys.modules, {'faster_whisper': None, 'huggingface_hub.constants': None}), \
+                patch.dict(os.environ, HF_HOME=str(self.hf), HF_HUB_CACHE='', HUGGINGFACE_HUB_CACHE=''):
+            self.assertEqual(find_cached_model('base'), ('huggingface', hf))
+            (hf / 'model.bin').write_text('version https://git-lfs.github.com/spec/v1')
+            self.assertEqual(find_cached_model('base'), ('modelscope', ms))
+
+    def test_modelscope_download_uses_official_cache_only_after_both_miss(self):
+        self.download.side_effect = FileNotFoundError()
+        target = self.ms / 'models/Systran/faster-whisper-large-v3'
+        def download(repo):
+            self.cached_files(target)
+            (target / 'preprocessor_config.json').write_text('{}')
+            return str(target)
+        self.snapshot.side_effect = download
+        with self.assertRaises(RuntimeError):
+            whisper.prepare_model('large', source='modelscope', local_only=True)
+        self.snapshot.assert_not_called()
+        with contextlib.redirect_stdout(io.StringIO()):
+            self.assertEqual(whisper.prepare_model('large', source='modelscope'), target)
+        self.assertEqual(whisper.prepare_model('large-v3'), target)
+        self.snapshot.assert_called_once_with('Systran/faster-whisper-large-v3')
+
+    def test_explicit_directory_never_falls_back(self):
+        self.assertEqual(find_cached_model(str(self.root)), ('local', self.root))
+        with self.assertRaises(RuntimeError):
+            whisper.prepare_model(str(self.root / 'missing'))
+        self.download.assert_not_called()
+        self.snapshot.assert_not_called()
 
     def test_video_subtitles_start_timeout_only_after_successful_preparation(self):
         video = str(self.root / 'sample.mp4')
