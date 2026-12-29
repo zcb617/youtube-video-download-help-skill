@@ -43,9 +43,9 @@
 | --- | --- | --- |
 | Debian / Ubuntu | `ytd_1.2.3-1_amd64.deb` | `deb_version` 为产品版本加 `-修订`；预发布的 `-` 改成 `~`，如 `1.2.3~rc.2-1`，保证早于正式版 |
 | Linux 通用包 | `ytd-1.2.3-r1-linux-arm64.tar.gz` | 文件名携带修订号 |
-| Windows | `ytd-1.2.3-r1-windows-amd64.zip` | EXE 的产品版本文本保留 `1.2.3`，系统用于比较的四段数字文件版本为 `1.2.3.30001` |
+| Windows 便携版 | `ytd-1.2.3-r1-windows-amd64.zip` | EXE 的产品版本文本保留 `1.2.3`，系统用于比较的四段数字文件版本为 `1.2.3.30001` |
 | macOS 通用包 | `ytd-1.2.3-r1-macos-arm64.tar.gz` | 与 Linux 通用包同规则 |
-| macOS Homebrew（第三阶段） | `ytd-1.2.3-r1-macos-homebrew-arm64.tar.gz` | 单独交付，配方修订 `homebrew_revision = revision - 1`，为 `0` 时省略 |
+| macOS Homebrew（后续阶段） | `ytd-1.2.3-r1-macos-homebrew-arm64.tar.gz` | 单独交付，配方修订 `homebrew_revision = revision - 1`，为 `0` 时省略 |
 
 **Windows 为什么不是 `1.2.3.1`？** 如果正式版从 `1` 开始，就无法把多次测试版构建排在正式版之前。前三段保留产品数字，第四段按 `渠道基数 + 渠道序号 × 100 + 修订号` 生成：
 
