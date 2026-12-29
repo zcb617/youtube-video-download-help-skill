@@ -257,6 +257,8 @@ ffmpeg -filters | findstr subtitles
 
 ## Usage
 
+Use `ytd --version` for the product version or `ytd version --json` for the API version and build details. Before changing versions or packaging, see [Versioning and release rules](VERSIONING.md), [Changelog](CHANGELOG.md) and the [CLI roadmap](CLI_ROADMAP.md).
+
 ### Download one video by URL
 
 ```bash

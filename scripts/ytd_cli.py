@@ -13,8 +13,8 @@ import sys
 
 from utils import classify_youtube_url, time_to_seconds
 from ytd_deps import DependencyError, doctor, ffmpeg_path, local_model, setup
+from ytd_version import product_version, version_info
 
-VERSION = '0.1.0'
 MODELS = ('tiny', 'base', 'small', 'medium', 'large', 'large-v3')
 
 
@@ -38,13 +38,15 @@ def timestamp(value):
 
 def build_parser():
     root = Parser(prog='ytd', description='查询、下载、剪辑视频并处理字幕')
-    root.add_argument('--version', action='version', version=f'ytd {VERSION}')
+    root.add_argument('--version', action='version', version=f'ytd {product_version()}')
     commands = root.add_subparsers(dest='command', required=True)
 
     def command(group, name, help_text, handler):
         parser = group.add_parser(name, help=help_text, description=help_text)
         parser.set_defaults(handler=handler)
         return parser
+
+    command(commands, 'version', '显示产品和接口版本、平台及打包信息', lambda a: version_info())
 
     def transcription_options(parser):
         parser.add_argument('-m', '--model', choices=MODELS, help='默认读取 WHISPER_MODEL，否则使用 large')
@@ -207,6 +209,8 @@ def transcribe(args):
 
 
 def execute(args):
+    if args.command == 'version':
+        return args.handler(args)
     try:
         from dotenv import load_dotenv
     except ImportError:
@@ -230,7 +234,14 @@ def execute(args):
 
 
 def display(data):
-    if 'checks' in data:
+    if 'api_version' in data:
+        print(f"ytd {data['version']}")
+        for key, label in [('api_version', '接口版本'), ('revision', '打包修订'), ('channel', '发布渠道'),
+                           ('platform', '目标系统'), ('arch', '处理器架构'), ('distribution', '分发方式'),
+                           ('commit', '代码提交')]:
+            value = data[key]
+            print(f"{label}：{value if value is not None else '未知'}")
+    elif 'checks' in data:
         for name, item in data['checks'].items():
             state = '可用' if item['available'] else '不可用'
             print(f"{name}: {state} {item['version'] or ''} {item['hint']}".rstrip())

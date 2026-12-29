@@ -108,13 +108,17 @@ ffmpeg -filters 2>&1 | grep subtitles
 
 ### 统一命令 ytd（Linux 开发版）
 
+维护和打包前请先阅读 [跨平台版本规则与发布流程](VERSIONING.md)。功能变更见 [更新记录](CHANGELOG.md)，各平台交付计划见 [CLI 路线图](CLI_ROADMAP.md)。
+
 在源码目录直接运行 `./ytd --help`。要从任意目录调用，可以给当前用户创建一个指向源码的链接，不需要管理员权限：
 
 ```bash
 mkdir -p "$HOME/.local/bin"
 ln -s "$PWD/ytd" "$HOME/.local/bin/ytd"
 export PATH="$HOME/.local/bin:$PATH"   # 已在 PATH 中则跳过
-ytd --version
+ytd --version                        # 简短产品版本
+ytd version                          # 查看接口版本、平台、打包修订和提交号
+ytd version --json                   # 第三方程序读取 data.version 和 data.api_version
 ytd doctor                           # 只检查，不安装
 ytd setup                            # 预览缺失项和安装计划
 ytd setup --yes                      # 确认后，仅用 pip 补齐 yt-dlp 和 python-dotenv
