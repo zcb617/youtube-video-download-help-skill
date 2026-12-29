@@ -543,7 +543,7 @@ python scripts/whisper_gpu.py video.mp4 --cpu
 
 **Configuration (`.env`)**:
 ```bash
-WHISPER_MODEL=medium
+WHISPER_MODEL=large
 WHISPER_LANGUAGE=auto  # Automatically detect; set zh, en, etc. to force a language
 WHISPER_MIN_MEMORY=4096
 WHISPER_FORCE_CPU=false

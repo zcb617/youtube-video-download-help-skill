@@ -558,6 +558,10 @@ def main() -> int:
         from x_workspace_download import main as workspace_main
         return workspace_main()
 
+    if sys.argv[1:] == ['--youtube-workspace']:
+        from youtube_transcript import main as transcript_main
+        return transcript_main(build_info_command)
+
     parser, args, raw_args = parse_cli_args()
 
     if args.upgrade_ytdlp:

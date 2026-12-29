@@ -154,10 +154,10 @@ def normalize_language(language: Optional[str]) -> Optional[str]:
 
 
 def transcribe(video_path: str, output_path: str, device: str, gpu_index: int,
-               model_size: str = 'medium', language: Optional[str] = 'auto') -> bool:
-    """执行转录"""
-    # 首先检查并安装 faster-whisper
-    if not check_and_install_whisper():
+               model_size: str = 'large', language: Optional[str] = 'auto',
+               transcript_report: Optional[str] = None) -> bool:
+    """执行转录；机器调用的报告只在完整迭代后生成，不隐式安装组件。"""
+    if transcript_report is None and not check_and_install_whisper():
         return False
 
     try:
@@ -207,6 +207,11 @@ def transcribe(video_path: str, output_path: str, device: str, gpu_index: int,
                 f.write(f'{s_h:02d}:{s_m:02d}:{s_s:03.3f} --> {e_h:02d}:{e_m:02d}:{e_s:03.3f}\n')
                 f.write(f'{seg.text.strip()}\n\n')
 
+        if transcript_report is not None:
+            Path(transcript_report).write_text(json.dumps({
+                'language': detected_language, 'durationSeconds': info.duration,
+            }), encoding='utf-8')
+
         elapsed = time.time() - start
         print(f"\n✅ 转录完成！")
         print(f"   用时: {elapsed:.2f}秒")
@@ -231,7 +236,7 @@ def build_parser() -> argparse.ArgumentParser:
   python whisper_gpu.py video.mp4 --output sub.vtt   # 指定输出文件
 
 环境变量 (.env):
-  WHISPER_MODEL=medium      # 默认模型
+  WHISPER_MODEL=large       # 默认模型
   WHISPER_LANGUAGE=auto     # 默认自动检测；也可指定 zh、en 等语言代码
   WHISPER_MIN_MEMORY=4096   # 最小显存要求 (MB)
         """
@@ -240,15 +245,16 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument('video', help='输入视频文件路径')
     parser.add_argument('-o', '--output', help='输出字幕文件路径 (默认: 视频名.vtt)')
     parser.add_argument('-g', '--gpu', type=int, help='指定 GPU 索引 (如: 0, 1)')
-    parser.add_argument('-m', '--model', default=os.getenv('WHISPER_MODEL', 'medium'),
+    parser.add_argument('-m', '--model', default=os.getenv('WHISPER_MODEL', 'large'),
                        choices=['tiny', 'base', 'small', 'medium', 'large'],
-                       help='Whisper 模型大小 (默认: medium)')
+                       help='Whisper 模型大小 (默认: large)')
     parser.add_argument('-l', '--language', default=os.getenv('WHISPER_LANGUAGE', 'auto'),
                        help='识别语言 (默认: auto，自动检测；可指定 zh、en 等)')
     parser.add_argument('--min-memory', type=int,
                        default=int(os.getenv('WHISPER_MIN_MEMORY', '4096')),
                        help='最小显存要求 MB，不足则切换 GPU (默认: 4096)')
     parser.add_argument('--cpu', action='store_true', help='强制使用 CPU')
+    parser.add_argument('--transcript-report', help=argparse.SUPPRESS)
     return parser
 
 
@@ -284,7 +290,7 @@ def main():
 
     # 执行转录
     success = transcribe(args.video, output_path, device, gpu_index,
-                        args.model, language)
+                        args.model, language, transcript_report=args.transcript_report)
 
     sys.exit(0 if success else 1)
 
