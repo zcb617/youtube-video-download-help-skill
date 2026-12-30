@@ -23,7 +23,7 @@ class MediaOptionsTests(unittest.TestCase):
         (self.bin / 'python3').symlink_to(sys.executable)
         self.env = {key: value for key, value in os.environ.items()
                     if not key.startswith(('WHISPER_', 'YTD_', 'CUDA_VISIBLE_DEVICES'))}
-        self.env.update(PATH=str(self.bin), PYTHONPATH=str(self.cwd), PYTHON_DOTENV_DISABLED='1',
+        self.env.update(XDG_CONFIG_HOME=str(self.cwd), APPDATA=str(self.cwd), PATH=str(self.bin), PYTHONPATH=str(self.cwd), PYTHON_DOTENV_DISABLED='1',
                         AUTO_TRANSCRIBE='false', PO_TOKEN_ENABLED='false', YT_DLP_PROXY='',
                         FFMPEG_PATH='', HF_HUB_OFFLINE='1')
         self.model = self.cwd / 'tiny-test-model'
@@ -81,21 +81,20 @@ if not os.getenv('FIXTURE_NO_GPU'):
 
     def test_selects_gpu_with_memory_precedence_and_fallbacks(self):
         # 默认门槛 4096，空闲 3000 的卡不可用。
-        self.transcribe('--gpu', '0')
+        self.assertIn('GPU 0', self.transcribe('--gpu', '0', status=1))
+        self.transcribe('--gpu')
         self.check_device('cuda', 'GPU-b')
-        self.assertIn('GPU 0 显存不足', self.logs)
         self.env['WHISPER_MIN_MEMORY'] = '9000'
         self.assertEqual(self.transcribe()['device'], 'cpu')
         self.check_device('cpu', None)
         self.assertEqual(self.transcribe('-g', '0', '--min-memory', '3000')['device'], 'cuda')
         self.check_device('cuda', 'GPU-a')
-        self.transcribe('--gpu', '2', '--min-memory', '0')
-        self.check_device('cuda', 'GPU-b')
-        self.assertIn('GPU 2 不存在', self.logs)
+        self.assertIn('GPU 2 不存在', self.transcribe('--gpu', '2', '--min-memory', '0', status=1))
+        self.assertIn('显存', self.transcribe('-g', status=1))
         self.env['FIXTURE_NO_GPU'] = '1'
-        self.assertEqual(self.transcribe('--gpu', '0', '--min-memory', '0')['device'], 'cpu')
-        self.check_device('cpu', None)
-        self.assertIn('未检测到 GPU', self.logs)
+        for args in [('--gpu',), ('--gpu', '0')]:
+            self.assertIn('未检测到', self.transcribe(*args, status=1))
+        self.assertEqual(self.transcribe()['device'], 'cpu')
 
     def test_cpu_skips_detection_and_explicit_gpu_overrides_environment(self):
         self.env['WHISPER_FORCE_CPU'] = 'true'
@@ -110,6 +109,28 @@ if not os.getenv('FIXTURE_NO_GPU'):
         for args in [('--cpu', '--gpu', '0'), ('--gpu', '-1'), ('--min-memory', '-1')]:
             with self.subTest(args=args):
                 self.transcribe(*args, status=2)
+
+    def test_whisper_config_precedence_and_strict_devices(self):
+        config = self.cwd / 'ytd/config.ini'
+        config.parent.mkdir()
+        self.env.update(WHISPER_FORCE_CPU='true', WHISPER_MIN_MEMORY='9000')
+        config.write_text('[whisper]\ndevice=auto\nmin_memory=3000\n')
+        self.transcribe()
+        self.check_device('cuda', 'GPU-b')
+        self.transcribe('--gpu', '0')
+        self.check_device('cuda', 'GPU-a')
+        config.write_text('[whisper]\ndevice=gpu:0\n')
+        self.assertIn('GPU 0', self.transcribe(status=1))
+        self.transcribe('--min-memory', '3000')
+        self.check_device('cuda', 'GPU-a')
+        config.write_text('[whisper]\ndevice=gpu\nmin_memory=0\n')
+        self.env['FIXTURE_NO_GPU'] = '1'
+        self.assertIn('GPU', self.transcribe(status=1))
+        self.transcribe('--cpu')
+        self.check_device('cpu', None)
+        config.write_text('[whisper]\ndevice=gpu:-1\nmin_memory=-1\n')
+        self.assertIn('device', self.transcribe(status=2))
+        self.assertIn('min_memory', self.transcribe('--gpu', '0', status=2))
 
     def test_report_is_opt_in_and_does_not_alias_input_or_subtitle(self):
         default = self.transcribe('--cpu')
@@ -153,6 +174,13 @@ else:
         result = self.run_ytd('download', VIDEO, '-o', 'no-subs', *options)
         self.assertIn('test speech', Path(result['subtitle_path']).read_text())
         self.check_device('cuda', 'GPU-a')
+        (self.cwd / 'ytd').mkdir()
+        (self.cwd / 'ytd/config.ini').write_text('[whisper]\ndevice=gpu:0\nmin_memory=3000\n')
+        self.run_ytd('download', VIDEO, '-o', 'configured', *options[:3])
+        self.check_device('cuda', 'GPU-a')
+        (self.cwd / 'ytd/config.ini').write_text('[whisper]\ndevice=cpu\nmin_memory=3000\n')
+        self.run_ytd('download', VIDEO, '-o', 'automatic', *options[:3], '--gpu')
+        self.check_device('cuda', 'GPU-b')
 
     def test_burn_defaults_and_custom_style_change_rendered_pixels(self):
         ffmpeg = shutil.which('ffmpeg')

@@ -2,6 +2,11 @@
 
 记录面向用户和第三方调用者的改动。版本号和打包方式见 [版本规则](VERSIONING.md)。更早的脚本修复记录见 [FIXES_AND_IMPROVEMENTS.md](FIXES_AND_IMPROVEMENTS.md)。
 
+## 0.2.4
+
+- 逐字稿、下载时自动转写和本地转写支持在 `config.ini` 的 `[whisper]` 段配置设备（`device`）和最低空闲显存（`min_memory`，单位 MB）。两项分别按命令行参数 > 配置文件 > 环境变量 > 默认值取值。
+- `--gpu` 不带编号时自动选择空闲显存最多的显卡。`--gpu N` 从优先使用改为只用指定显卡。两种方式在没有符合要求的显卡时均报错，不再回退到 CPU。需要自动回退时，设置 `device=auto` 并省略设备参数。
+
 ## 0.2.3
 
 - 新增 YouTube 频道资料查询功能。通过 `ytd channel` 或 Python 脚本的 `--channel-info` 参数，可获取频道 ID、名称、网址、博主头像、横幅、简介和订阅人数（如平台提供）。

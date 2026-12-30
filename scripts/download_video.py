@@ -23,7 +23,7 @@ if sys.argv[1:] != ['--x-workspace'] and os.getenv('PYTHON_DOTENV_DISABLED') != 
 
 from utils import (
     DependencyError,
-    runtime_python_flags,
+    runtime_python_flags, transcription_device_args,
     runtime_tool,
     run_tool,
     classify_youtube_url,
@@ -591,12 +591,7 @@ def generate_subtitle_with_whisper(video_path: str, output_dir: Path,
                 return None
 
         command = whisper + [video_path, '--local-only', '-o', str(output_path)]
-        if cpu:
-            command.append('--cpu')
-        elif gpu is not None:
-            command.extend(['--gpu', str(gpu)])
-        if min_memory is not None:
-            command.extend(['--min-memory', str(min_memory)])
+        command.extend(transcription_device_args(cpu, gpu, min_memory))
         if language and re.fullmatch(r'(?:[a-zA-Z]{2,3}|auto)', language.strip()):
             command.extend(['-l', language.strip().lower()])
 

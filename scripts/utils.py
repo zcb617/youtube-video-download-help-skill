@@ -4,6 +4,7 @@
 提供时间格式转换、文件名清理、路径处理等功能
 """
 
+import argparse
 import re
 import os
 import subprocess
@@ -15,6 +16,33 @@ from urllib.parse import parse_qs, urlparse
 
 class DependencyError(RuntimeError):
     pass
+
+
+# GPU 编号只能是非负整数；区分未指定设备（None）和只传 --gpu。
+AUTO_GPU = -1
+
+
+def non_negative_int(value):
+    try:
+        number = int(value)
+        if number >= 0:
+            return number
+    except ValueError:
+        pass
+    raise argparse.ArgumentTypeError('必须为非负整数')
+
+
+def transcription_device_args(cpu, gpu, min_memory):
+    args = []
+    if cpu:
+        args.append('--cpu')
+    elif gpu is not None:
+        args.append('--gpu')
+        if gpu != AUTO_GPU:
+            args.append(str(gpu))
+    if min_memory is not None:
+        args.extend(['--min-memory', str(min_memory)])
+    return args
 
 
 def runtime_python_flags():

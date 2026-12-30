@@ -146,6 +146,7 @@ ytd download "$URL" --transcript-only -o ./notes --json
 
 ```bash
 ytd download "$URL" --transcript-only --model base -o ./notes --json
+ytd download "$URL" --transcript-only --gpu --json
 ```
 
 - 只接受单个 YouTube 普通视频（如 `/watch?v=…`、`youtu.be/…`、`/embed/…`）。校验视频 ID、由平台返回的频道和视频类型。不支持 Shorts、直播、回放、频道或播放列表。网址里的播放起止参数不裁切逐字稿。旧工作台接口仍需传入并核对 `videoId` 和 `channelId`，不使用这里的 CLI 返回格式。
@@ -238,11 +239,26 @@ ytd transcribe "$MEDIA" -m base --gpu 1 --min-memory 3072 --transcript-report ./
 | `--model MODEL` | `setup` | 同上可选值，但不支持 `-m`。不指定则不额外安装语音组件和模型 |
 | `--model-path DIR` | `download` 自动转写或逐字稿、`transcribe`、`doctor` | 指向完整的本地 faster-whisper 模型目录；与 `--model` 互斥。目录无效时不回退到其他来源 |
 | `-l LANG` / `--language LANG` | `download` 自动转写、`transcribe` | `auto` 或识别语言代码，如 `zh`、`en`、`ja`。默认读取 `WHISPER_LANGUAGE`，否则自动识别 |
-| `--cpu` | `download` 自动转写或逐字稿、`transcribe` | 强制使用 CPU，与 `--gpu` 互斥。不显式选设备时，`WHISPER_FORCE_CPU=true` 也会强制使用 CPU |
-| `-g N` / `--gpu N` | `download` 自动转写或逐字稿、`transcribe` | 优先用 `nvidia-smi` 显示的显卡编号（非负整数）。指定卡不存在或空闲显存不足时选空闲显存最多的卡；没有达到门槛的卡则用 CPU。显式指定的编号优先于 `WHISPER_FORCE_CPU` |
-| `--min-memory MB` | `download` 自动转写或逐字稿、`transcribe` | 单次转写的最低空闲显存（非负整数），优先于 `WHISPER_MIN_MEMORY`，都未指定时为 `4096` MB；使用 CPU 时不生效 |
+| `--cpu` | `download` 自动转写或逐字稿、`transcribe` | 强制使用 CPU，与 `--gpu` 互斥。未配置设备时，`WHISPER_FORCE_CPU=true` 也会强制使用 CPU |
+| `-g [N]` / `--gpu [N]` | `download` 自动转写或逐字稿、`transcribe` | 强制使用 GPU。省略编号时选空闲显存最多的卡；传入非负整数时只用 `nvidia-smi` 对应的卡。不可用或显存不足时报错，不回退到 CPU |
+| `--min-memory MB` | `download` 自动转写或逐字稿、`transcribe` | 单次转写的最低空闲显存（非负整数），覆盖配置文件和 `WHISPER_MIN_MEMORY`，都未指定时为 `4096` MB；使用 CPU 时不生效 |
 | `--source SOURCE` | `setup --model`、`download` 自动转写 | `huggingface`（默认）或 `modelscope`（魔搭），仅在本地无可用模型时选择下载平台 |
 | `--local-only` | `download` 自动转写或逐字稿 | 缺少本地模型时报错，不下载模型；逐字稿默认如此 |
+
+**转写设备配置**：在 Linux 用户配置文件 `~/.config/ytd/config.ini`（设置绝对路径 `XDG_CONFIG_HOME` 时为其下的 `ytd/config.ini`）中添加以下可选段，保留原有内容：
+
+```ini
+[whisper]
+device=auto
+min_memory=4096
+```
+
+设备和最低空闲显存（MB）分别按 **命令行参数 > 配置文件 > 环境变量 > 默认值** 取值。省略某项才会读取对应环境变量；显式配置 `auto` 会覆盖 `WHISPER_FORCE_CPU=true`。
+
+- `auto`（默认）：选空闲显存最多的卡，无合适显卡时使用 CPU。
+- `cpu`：只用 CPU，不检查显卡和显存。
+- `gpu`：必须使用显卡，自动选择空闲显存最多的卡。
+- `gpu:0`、`gpu:1` 等：只用指定编号的显卡。与命令行 `--gpu N` 一样，指定显卡不可用或显存不足时直接报错。
 
 按名称找模型时先查 Hugging Face，再查魔搭共享缓存，即使显式指定下载平台也是如此。只读取已有模型不要求安装魔搭下载组件。模型文件就绪不等于一定能加载，仍须检查实际转写结果。
 
@@ -330,7 +346,7 @@ ytd subtitle burn clip.mp4 bilingual.srt -o final.mp4 --json
 | `MAX_VIDEO_HEIGHT` | 下载高度上限，正整数，默认 `1080`，不是保证分辨率 |
 | `AUTO_TRANSCRIBE` | `true` / `false`，默认 `false`，命令行字幕策略优先 |
 | `WHISPER_MODEL`、`WHISPER_LANGUAGE` | 默认模型与识别语言，分别为 `large`、`auto` |
-| `WHISPER_FORCE_CPU`、`WHISPER_MIN_MEMORY` | 未显式指定显卡时强制 CPU；显卡空闲显存门槛，默认 4096 MB，可用 `--min-memory` 单次覆盖 |
+| `WHISPER_FORCE_CPU`、`WHISPER_MIN_MEMORY` | 命令行和配置文件都未选择设备时可强制 CPU；显卡空闲显存门槛，默认 4096 MB，可用 `--min-memory` 单次覆盖 |
 | `HF_HOME`、`HF_HUB_CACHE`、`MODELSCOPE_CACHE` | 共享语音模型缓存位置 |
 | `YT_DLP_PROXY`、`YT_DLP_RATE_LIMIT` | 下载工具的网络代理、下载限速 |
 | `YOUTUBE_COOKIES_PATH` | 已授权的 YouTube 登录凭据文件路径，不在对话中输出文件内容 |

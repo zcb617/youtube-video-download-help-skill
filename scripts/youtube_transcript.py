@@ -17,10 +17,10 @@ from pathlib import Path
 from urllib.parse import parse_qs, urlsplit
 
 if __package__:
-    from .utils import classify_youtube_url, runtime_python_flags, runtime_tool
+    from .utils import classify_youtube_url, runtime_python_flags, runtime_tool, transcription_device_args
     from .whisper_cache import MODEL_SIZES, find_cached_model
 else:
-    from utils import classify_youtube_url, runtime_python_flags, runtime_tool
+    from utils import classify_youtube_url, runtime_python_flags, runtime_tool, transcription_device_args
     from whisper_cache import MODEL_SIZES, find_cached_model
 
 
@@ -485,12 +485,7 @@ def recognize(audio, directory, duration, *, local_only=False, model=None, cpu=F
                     else '请检查 --model-path 或 WHISPER_MODEL 指定的本地模型')
             raise TranscriptError('model_unavailable', f'本地模型缺失或不完整；{hint}。')
         command.extend(['--model-path', str(cached.path), '--no-install'])
-        if cpu or (gpu is None and os.getenv('WHISPER_FORCE_CPU', '').lower() == 'true'):
-            command.append('--cpu')
-        elif gpu is not None:
-            command.extend(['--gpu', str(gpu)])
-        if min_memory is not None:
-            command.extend(['--min-memory', str(min_memory)])
+        command.extend(transcription_device_args(cpu, gpu, min_memory))
     else:
         # 旧工作台协议不增加参数，保留原来按需下载模型但不安装软件的约定。
         status, _, stderr = run(whisper + ['--prepare-model', '--no-install'], directory, 'model_preparation', None)
@@ -500,6 +495,8 @@ def recognize(audio, directory, duration, *, local_only=False, model=None, cpu=F
             raise TranscriptError('model_preparation_failed', '转写模型准备失败，请检查 WHISPER_MODEL、网络和磁盘空间。')
 
     status, stdout, _ = run(command, directory, 'transcription', 600)
+    if status == 5:
+        raise TranscriptError('transcription_failed', '转写设备选择失败，请检查 config.ini 的 [whisper]、显卡和空闲显存。')
     if status == 4:
         raise TranscriptError('audio_incomplete', '下载的文件不是可读取的单轨纯音频。')
     if status:

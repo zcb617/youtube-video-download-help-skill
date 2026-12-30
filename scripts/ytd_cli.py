@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import sys
 
-from utils import classify_youtube_url, time_to_seconds
+from utils import AUTO_GPU, classify_youtube_url, non_negative_int, time_to_seconds
 from youtube_transcript import TranscriptError, cancellation_signals, fetch_transcript, task_directory, video_id_from_url
 from ytd_content_tools import add_content_commands, display_content
 from ytd_deps import DependencyError, doctor, ffmpeg_path, local_model, setup
@@ -44,16 +44,6 @@ def timestamp(value):
         if math.isfinite(seconds):
             return seconds
     raise argparse.ArgumentTypeError('请使用非负秒数或 HH:MM:SS')
-
-
-def non_negative_int(value):
-    try:
-        number = int(value)
-        if number >= 0:
-            return number
-    except ValueError:
-        pass
-    raise argparse.ArgumentTypeError('必须为非负整数')
 
 
 def positive_int(value):
@@ -119,11 +109,11 @@ def build_parser():
                             help='语音语言代码，如 zh、en；auto 自动识别\n默认读取 WHISPER_LANGUAGE，未设置用 auto')
         device = parser.add_mutually_exclusive_group()
         device.add_argument('--cpu', action='store_true',
-                            help='强制使用 CPU，与 --gpu 互斥\n未指定设备时也可设置 WHISPER_FORCE_CPU=true')
-        device.add_argument('-g', '--gpu', type=non_negative_int, metavar='N',
-                            help='优先用 nvidia-smi 显示的显卡编号，如 0、1\n不存在或空闲显存不足时选其他显卡，没有合适显卡则用 CPU')
+                            help='强制使用 CPU，与 --gpu 互斥\n设备优先级：命令行 > config.ini [whisper] device > WHISPER_FORCE_CPU > auto\n可配置 auto、cpu、gpu、gpu:编号；配置强制显卡时不可用则报错')
+        device.add_argument('-g', '--gpu', nargs='?', const=AUTO_GPU, type=non_negative_int, metavar='N',
+                            help='强制使用 GPU；不带编号时选空闲显存最多的卡\n带编号时只用 nvidia-smi 对应的卡；不可用或显存不足时报错')
         parser.add_argument('--min-memory', type=non_negative_int, metavar='MB',
-                            help='允许使用显卡的最低空闲显存（MB）；命令参数优先\n默认读取 WHISPER_MIN_MEMORY，未设置用 4096，CPU 不受影响')
+                            help='允许使用显卡的最低空闲显存（MB）；命令参数优先\n其次读取 [whisper] min_memory，再读 WHISPER_MIN_MEMORY，默认 4096，CPU 不受影响')
 
     def source_option(parser):
         parser.add_argument('--source', choices=MODEL_SOURCES, metavar='SOURCE',
@@ -152,6 +142,7 @@ def build_parser():
                 [f'download {video} -o ./videos', f'download {video} --no-subtitles',
                  f'download {video} --auto-transcribe -m base -l en',
                  f'download {video} --transcript-only -o ./notes --json',
+                 f'download {video} --transcript-only --gpu',
                  f'download {video} --auto-transcribe --gpu 1 --min-memory 3072'],
                 '默认尝试获取 YouTube 的中英文 VTT 字幕，其他网站默认只下载视频。\n'
                 '默认按最高 1080p 选择视频，可用 MAX_VIDEO_HEIGHT 设置高度上限。\n'
@@ -387,10 +378,6 @@ def save_transcript(output, paths, result):
             raise
 
 
-def force_transcribe_cpu(args):
-    return args.cpu or (args.gpu is None and os.getenv('WHISPER_FORCE_CPU', '').lower() == 'true')
-
-
 def remote(args):
     import download_video as backend
     url = args.url.strip()
@@ -419,7 +406,7 @@ def remote(args):
             model = str(local_model(model))
         path = backend.generate_subtitle_with_whisper(
             video_path, output_dir, model=model, language=args.language,
-            cpu=force_transcribe_cpu(args), gpu=args.gpu, min_memory=args.min_memory,
+            cpu=args.cpu, gpu=args.gpu, min_memory=args.min_memory,
             local_only=bool(args.local_only or args.model_path), allow_install=False,
             source=args.source or 'huggingface',
         )
@@ -496,10 +483,7 @@ def transcribe(args):
     model = selected_model(args)
     language = args.language or os.getenv('WHISPER_LANGUAGE', 'auto')
     directory = local_model(model)
-    if force_transcribe_cpu(args):
-        device, index, uuid = 'cpu', -1, None
-    else:
-        device, index, uuid = whisper_gpu.select_transcription_device(args.gpu, args.min_memory)
+    device, index, uuid = whisper_gpu.resolve_device(args.cpu, args.gpu, args.min_memory)
     args.output.parent.mkdir(parents=True, exist_ok=True)
     if report is not None:
         report.parent.mkdir(parents=True, exist_ok=True)

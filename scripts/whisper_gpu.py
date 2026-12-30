@@ -10,6 +10,7 @@
 import os
 import sys
 import argparse
+import configparser
 import csv
 import subprocess
 import json
@@ -17,8 +18,10 @@ from pathlib import Path
 from typing import Optional, Tuple, List
 
 if __package__:
+    from .utils import AUTO_GPU, non_negative_int
     from .whisper_cache import MODEL_SIZES, MODEL_SOURCES, prepare_model
 else:
+    from utils import AUTO_GPU, non_negative_int
     from whisper_cache import MODEL_SIZES, MODEL_SOURCES, prepare_model
 
 # 尝试加载 python-dotenv - 从 skill 目录的 .env 文件加载
@@ -76,8 +79,47 @@ def select_best_gpu(preferred_gpu: Optional[int] = None, min_memory_mb: int = 40
     return device, index
 
 
+def resolve_device(cpu=False, gpu=None, min_memory=None):
+    """只在实际转写时读取用户配置；设备和显存门槛分别覆盖。"""
+    if cpu:
+        return 'cpu', -1, None
+    windows = os.name == 'nt'
+    root = Path(os.getenv('APPDATA' if windows else 'XDG_CONFIG_HOME', ''))
+    if not root.is_absolute():
+        root = Path.home() / ('AppData/Roaming' if windows else '.config')
+    path = root / 'ytd/config.ini'
+    config = configparser.ConfigParser(interpolation=None, strict=False, delimiters=('=',),
+                                       default_section='__ytd_no_defaults__')
+    try:
+        config.read(path, encoding='utf-8-sig')
+    except configparser.Error as exc:
+        raise ValueError(f'无法解析配置文件：{path}') from exc
+    strict_gpu = gpu is not None
+    if gpu == AUTO_GPU:
+        gpu = None
+    elif gpu is None:
+        device = config.get('whisper', 'device', fallback=None)
+        if device is None:
+            device = 'cpu' if os.getenv('WHISPER_FORCE_CPU', '').lower() == 'true' else 'auto'
+        device = device.lower()
+        if device == 'cpu':
+            return 'cpu', -1, None
+        if device.startswith('gpu:') and device[4:].isdecimal():
+            gpu = int(device[4:])
+        elif device not in ('auto', 'gpu'):
+            raise ValueError(f'{path} [whisper] device 必须是 auto、cpu、gpu 或 gpu:编号')
+        strict_gpu = device != 'auto'
+    if min_memory is None:
+        value = config.get('whisper', 'min_memory', fallback=None)
+        if value is not None:
+            if not value.isdecimal():
+                raise ValueError(f'{path} [whisper] min_memory 必须是非负整数（MB）')
+            min_memory = int(value)
+    return select_transcription_device(gpu, min_memory, strict_gpu=strict_gpu)
+
+
 def select_transcription_device(preferred_gpu: Optional[int] = None,
-                                min_memory_mb: Optional[int] = None) -> Tuple[str, int, Optional[str]]:
+                                min_memory_mb: Optional[int] = None, *, strict_gpu=False) -> Tuple[str, int, Optional[str]]:
     """同时返回显卡的唯一编号，避免 CUDA 与 nvidia-smi 的设备排序不同。"""
     if min_memory_mb is None:
         try:
@@ -90,6 +132,8 @@ def select_transcription_device(preferred_gpu: Optional[int] = None,
     gpus = get_gpu_info()
 
     if not gpus:
+        if strict_gpu:
+            raise RuntimeError('配置要求使用 GPU，但未检测到可用显卡')
         print("未检测到 GPU，使用 CPU")
         return 'cpu', -1, None
 
@@ -114,8 +158,12 @@ def select_transcription_device(preferred_gpu: Optional[int] = None,
             if free_mb >= min_memory_mb:
                 print(f"显存充足 (>= {min_memory_mb}MB)，使用 GPU {preferred_gpu}")
                 return 'cuda', preferred_gpu, matching_gpu.get('uuid')
+            elif strict_gpu:
+                raise RuntimeError(f'GPU {preferred_gpu} 空闲显存不足：{free_mb} < {min_memory_mb} MB')
             else:
                 print(f"⚠️  GPU {preferred_gpu} 显存不足 ({free_mb}MB < {min_memory_mb}MB)，切换至最优 GPU")
+        elif strict_gpu:
+            raise RuntimeError(f'GPU {preferred_gpu} 不存在或不可用')
         else:
             print(f"⚠️  GPU {preferred_gpu} 不存在，自动选择最优 GPU")
 
@@ -127,6 +175,8 @@ def select_transcription_device(preferred_gpu: Optional[int] = None,
     if best_free >= min_memory_mb:
         print(f"选择最优 GPU {best_index} ({best_gpu['name']}), 空闲显存: {best_free}MB")
         return 'cuda', best_index, best_gpu.get('uuid')
+    elif strict_gpu:
+        raise RuntimeError(f'所有 GPU 空闲显存均不足 {min_memory_mb} MB')
     else:
         print(f"⚠️  所有 GPU 显存都不足 ({best_free}MB < {min_memory_mb}MB)，使用 CPU")
         return 'cpu', -1, None
@@ -279,7 +329,9 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument('--local-only', action='store_true', help='仅使用本地模型，不下载或安装')
     parser.add_argument('--no-install', action='store_true', help=argparse.SUPPRESS)
     parser.add_argument('-o', '--output', help='输出字幕文件路径 (默认: 视频名.vtt)')
-    parser.add_argument('-g', '--gpu', type=int, help='指定 GPU 索引 (如: 0, 1)')
+    device = parser.add_mutually_exclusive_group()
+    device.add_argument('-g', '--gpu', nargs='?', const=AUTO_GPU, type=non_negative_int,
+                        metavar='N', help='强制使用 GPU，省略编号时自动选卡')
     model = parser.add_mutually_exclusive_group()
     model.add_argument('-m', '--model', choices=MODEL_SIZES, help='Whisper 模型大小 (默认: large)')
     model.add_argument('--model-path', type=Path, help='只使用指定的本地模型目录')
@@ -289,7 +341,7 @@ def build_parser() -> argparse.ArgumentParser:
                        help='识别语言 (默认: auto，自动检测；可指定 zh、en 等)')
     parser.add_argument('--min-memory', type=int,
                        help='最小显存要求 MB；默认读取 WHISPER_MIN_MEMORY，未设置用 4096')
-    parser.add_argument('--cpu', action='store_true', help='强制使用 CPU')
+    device.add_argument('--cpu', action='store_true', help='强制使用 CPU')
     parser.add_argument('--transcript-report', help=argparse.SUPPRESS)
     parser.add_argument('--audio-only-input', action='store_true', help=argparse.SUPPRESS)
     return parser
@@ -356,11 +408,12 @@ def main():
     print(f"🌐 语言: {language or 'auto（自动检测）'}")
 
     try:
-        if args.cpu:
-            device, gpu_index, gpu_uuid = 'cpu', -1, None
-            print("强制使用 CPU")
-        else:
-            device, gpu_index, gpu_uuid = select_transcription_device(args.gpu, args.min_memory)
+        device, gpu_index, gpu_uuid = resolve_device(args.cpu, args.gpu, args.min_memory)
+    except (ValueError, RuntimeError) as exc:
+        print(f'转写设备选择失败：{exc}', file=sys.stderr)
+        sys.exit(5)
+
+    try:
         success = transcribe(args.video, output_path, device, gpu_index,
                              args.model, language, transcript_report=args.transcript_report,
                              local_only=args.local_only, source=args.source, raise_errors=args.no_install,

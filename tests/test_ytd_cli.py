@@ -287,12 +287,12 @@ def download_model(name, local_files_only=False):
 
 class WhisperModel:
     def __init__(self, model, *, device, local_files_only, compute_type):
-        assert model == os.environ['TEST_MODEL'] and local_files_only and device == 'cpu'
+        assert model == os.environ['TEST_MODEL'] and local_files_only
+        assert device == ('cuda' if os.getenv('TEST_EXPLICIT_GPU') else 'cpu')
         if os.getenv('TEST_EXPLICIT_GPU'):
             import sys
             assert '--cpu' not in sys.argv
-            assert sys.argv[sys.argv.index('--gpu') + 1] == '0'
-            assert sys.argv[sys.argv.index('--min-memory') + 1] == '99999999'
+            assert os.environ['CUDA_VISIBLE_DEVICES'] == os.environ['TEST_EXPLICIT_GPU']
     def transcribe(self, path, language, beam_size):
         assert language is None, '不受 WHISPER_LANGUAGE 影响'
         return [SimpleNamespace(start=0.25, end=4, text='这是原创音频测试。')], SimpleNamespace(
@@ -308,16 +308,26 @@ class WhisperModel:
             (model / name).write_text('fixture', encoding='utf-8')
         self.env['TEST_MODEL'] = str(model)
         args += ('--model-path', model.name)
-        self.env['TEST_EXPLICIT_GPU'] = '1'
-        result = self.invoke(*args, '--gpu', '0', '--min-memory', '99999999', '-o', 'recognized')
+        self.env.update(XDG_CONFIG_HOME=str(self.cwd), APPDATA=str(self.cwd))
+        config = self.cwd / 'ytd/config.ini'
+        config.parent.mkdir(exist_ok=True)
+        config.write_text('[whisper]\ndevice=gpu\nmin_memory=99999999\n')
+        self.assertIn('转写设备选择失败', self.invoke(*args, '-o', 'strict-gpu', status=1))
+        self.executable('nvidia-smi', "print('0, First, 16000, 5000, GPU-a')\nprint('1, Second, 16000, 8000, GPU-b')")
+        config.write_text('[whisper]\ndevice=cpu\n')
+        self.env['TEST_EXPLICIT_GPU'] = 'GPU-b'
+        self.invoke(*args, '-o', 'auto-gpu', '--gpu')
+        self.env['TEST_EXPLICIT_GPU'] = 'GPU-a'
+        result = self.invoke(*args, '--gpu', '0', '--min-memory', '5000', '-o', 'recognized')
         del self.env['TEST_EXPLICIT_GPU']
+        config.unlink()
         self.assertEqual((result['source'], result['language'], result['text']), ('whisper', 'zh', '这是原创音频测试。'))
         self.assertEqual(result['segments'], [{'startMs': 250, 'endMs': 4000, 'text': result['text']}])
         self.env['TEST_LANGUAGE'] = 'en'
         self.assertIn('原声不符', self.invoke(*args, '-o', 'wrong-language', status=1))
         self.env['TEST_MIXED'] = '1'
         self.assertIn('单轨纯音频', self.invoke(*args, '-o', 'wrong-media', status=1))
-        self.assertEqual(log.read_text().splitlines(), ['metadata', 'audio'] * 4)
+        self.assertEqual(log.read_text().splitlines(), ['metadata', 'audio'] * 6)
         for path in ('wrong-language', 'wrong-media'):
             self.assertFalse((self.cwd / path).exists())
         self.assertEqual(list(work.iterdir()), [])
