@@ -362,8 +362,9 @@ int no_python_report(const std::string &mode, const Options &options, const Ini 
     auto path = configured ? config.get("runtime", "python") : "";
     add("python", "", false, path.empty() ? hint : "已配置的解释器不可用：" + path, path);
     add("python-dotenv", "", false, "解释器可用后检查");
+    add("yt-dlp-ejs", "", false, "解释器可用后检查");
     bool ffmpeg = false, filter = false;
-    std::string packages = "[\"python\",\"python-dotenv\"";
+    std::string packages = "[\"python\",\"python-dotenv\",\"yt-dlp-ejs\"";
     for (const auto &tool : tools) {
         bool burn = std::string(tool.name) == "ffmpeg";
         auto stored = configured ? config.get("runtime", tool.key) : "";

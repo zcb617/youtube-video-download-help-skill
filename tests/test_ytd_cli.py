@@ -412,7 +412,8 @@ else:
         self.assertFalse(features['info'])
         plan = self.invoke('setup', '--json')
         self.assertFalse(plan['confirmed'])
-        self.assertEqual(plan['plan'], {'packages': ['yt-dlp'], 'model': None})
+        expected = ['yt-dlp'] if plan['checks']['yt-dlp-ejs']['available'] else ['yt-dlp', 'yt-dlp-ejs']
+        self.assertEqual(plan['plan'], {'packages': expected, 'model': None})
 
     def test_extract_merge_and_protect_input(self):
         vtt = self.cwd / 'input.vtt'
@@ -552,7 +553,7 @@ class WhisperModel:
 
     def test_modelscope_download_plan_requires_confirmation(self):
         checks = {name: {'available': name not in ('model', 'modelscope')} for name in
-                  ('python-dotenv', 'yt-dlp', 'faster-whisper', 'model', 'modelscope')}
+                  ('python-dotenv', 'yt-dlp', 'yt-dlp-ejs', 'faster-whisper', 'model', 'modelscope')}
         with patch.object(ytd_deps, 'doctor', return_value={'checks': checks}), \
                 patch.object(subprocess, 'run') as run, patch('whisper_gpu.prepare_model') as prepare:
             plan = ytd_deps.setup('base', False, 'modelscope')['plan']
@@ -560,10 +561,19 @@ class WhisperModel:
             run.assert_not_called()
             prepare.assert_not_called()
 
+    def test_setup_plans_ejs_upgrade_only_for_old_or_missing_versions(self):
+        for version, expected in [(None, False), ('0.8.0', False), ('0.9.0', True), ('0.10.0', True)]:
+            with self.subTest(version=version), patch.object(ytd_deps, '_package', return_value=version), \
+                    patch.object(ytd_deps, '_version', return_value=None), \
+                    patch.dict(os.environ, {'PO_TOKEN_ENABLED': 'false'}):
+                report = ytd_deps.setup(None, False)
+                self.assertEqual(report['checks']['yt-dlp-ejs']['available'], expected)
+                self.assertEqual('yt-dlp-ejs' in report['plan']['packages'], not expected)
+
     def test_setup_installs_only_after_confirmation(self):
         def report(ready):
             return {'checks': {name: {'available': ready} for name in
-                               ['python-dotenv', 'yt-dlp', 'faster-whisper', 'model']}}
+                               ['python-dotenv', 'yt-dlp', 'yt-dlp-ejs', 'faster-whisper', 'model']}}
 
         with patch.object(ytd_deps, 'doctor', side_effect=[report(False), report(False), report(True)]), \
              patch.object(subprocess, 'run') as run, patch('whisper_gpu.prepare_model') as prepare:
@@ -572,5 +582,5 @@ class WhisperModel:
             prepare.assert_not_called()
             run.return_value.returncode = 0
             ytd_deps.setup('base', True)
-            self.assertEqual(run.call_args.args[0][-3:], ['python-dotenv', 'yt-dlp', 'faster-whisper'])
+            self.assertEqual(run.call_args.args[0][-4:], ['python-dotenv', 'yt-dlp', 'yt-dlp-ejs>=0.9.0', 'faster-whisper'])
             prepare.assert_called_once_with('base', source='huggingface')

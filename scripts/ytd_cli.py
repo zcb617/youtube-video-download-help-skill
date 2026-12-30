@@ -251,7 +251,7 @@ def build_parser():
     p = command(commands, 'setup', '预览或安装运行所需的组件', run_setup,
                 ['setup', 'setup --yes', 'setup --model base --source modelscope --yes'],
                 '默认只预览。加 --yes 后复用已有组件、补齐缺失项并保存配置。\n'
-                '默认不安装语音模型。--source 必须与 --model 一起使用。')
+                '包含 YouTube 验证脚本组件 yt-dlp-ejs，默认不安装语音模型。--source 必须与 --model 一起使用。')
     model_option(p, '额外准备语音识别组件和指定模型', '--model')
     source_option(p)
     p.add_argument('--yes', action='store_true', help='确认执行安装计划，不再询问')

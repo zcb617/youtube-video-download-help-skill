@@ -44,6 +44,16 @@ def _package(name):
         return None
 
 
+EJS_MIN_VERSION = '0.9.0'
+
+
+def ejs_ready(version):
+    try:
+        return tuple(map(int, (version or '').split('.'))) >= tuple(map(int, EJS_MIN_VERSION.split('.')))
+    except ValueError:
+        return False
+
+
 def doctor(model, *, tool_checks=None, libraries=None, probe_service=True, report_ytdlp_age=True):
     checks = {}
 
@@ -57,6 +67,8 @@ def doctor(model, *, tool_checks=None, libraries=None, probe_service=True, repor
 
     check('python', platform.python_version())
     dotenv = check('python-dotenv', package('python-dotenv'), '运行 ytd setup --yes')
+    ejs = package('yt-dlp-ejs')
+    check('yt-dlp-ejs', ejs, f'运行 ytd setup --yes 安装或升级到 {EJS_MIN_VERSION} 及以上', ejs_ready(ejs))
     if tool_checks is None:
         downloader = check('yt-dlp', _version('yt-dlp', '--version'), '运行 ytd setup --yes，确认安装目录在 PATH 中')
         executable = os.getenv('FFMPEG_PATH') or 'ffmpeg'
@@ -103,7 +115,7 @@ def setup(model, yes, source='huggingface'):
     """默认只列计划。显式指定模型才准备语音识别，其余系统组件仅提示。"""
     name = model or os.getenv('WHISPER_MODEL', 'large')
     report = doctor(name, report_ytdlp_age=False)
-    packages = ['python-dotenv', 'yt-dlp']
+    packages = ['python-dotenv', 'yt-dlp', 'yt-dlp-ejs']
     if model:
         packages.append('faster-whisper')
     prepare = model if model and not report['checks']['model']['available'] else None
@@ -117,7 +129,8 @@ def setup(model, yes, source='huggingface'):
         command = [sys.executable, '-m', 'pip', 'install', '--no-input']
         if sys.prefix == sys.base_prefix:
             command.append('--user')
-        result = subprocess.run(command + missing, stdout=sys.stderr)
+        requirements = [f'yt-dlp-ejs>={EJS_MIN_VERSION}' if p == 'yt-dlp-ejs' else p for p in missing]
+        result = subprocess.run(command + requirements, stdout=sys.stderr)
         if result.returncode:
             raise RuntimeError('安装失败，请检查 pip 和网络，或在 Python 虚拟环境中重试')
     if yes and prepare:

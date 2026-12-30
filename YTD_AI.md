@@ -245,11 +245,11 @@ ytd setup --json
 ytd setup --model base --source modelscope --json
 ```
 
-- `doctor` 诊断，不安装。`data.checks` 按组件返回 `available`、`version`、`hint`，部分组件附 `source`、`path`。常见项包括 `python`、`python-dotenv`、`yt-dlp`、`ffmpeg`、`ffprobe`、`subtitles`、`node`、`bgutil-ytdlp-pot-provider`、`po-token`、`faster-whisper`、`modelscope`、`model`。
+- `doctor` 诊断，不安装。`data.checks` 按组件返回 `available`、`version`、`hint`，部分组件附 `source`、`path`。常见项包括 `python`、`python-dotenv`、`yt-dlp`、`yt-dlp-ejs`、`ffmpeg`、`ffprobe`、`subtitles`、`node`、`bgutil-ytdlp-pot-provider`、`po-token`、`faster-whisper`、`modelscope`、`model`。
 - `data.checks["yt-dlp"]` 在 `doctor` 中附 `age_days`（按版本发布日期计算，无法识别时为 `null`）、`outdated`（严格超过 90 天才为 `true`）及过旧时的 `warning`。业务命令不预检这个版本。
 - `data.features` 按实际命令名返回布尔值：`info`、`list`、`download`、`download-x`、`clip`、`subtitle extract`、`subtitle merge`、`subtitle burn`、`subtitle analyze`、`subtitle prepare-translation`、`subtitle bilingual`、`summary-template`、`transcribe`。例如读取 `data.features["subtitle burn"]`。`doctor` 返回 0 只说明诊断完成，不代表所有功能可用或已经配置。
 - `setup` 默认只预览。读取 `data.plan.packages`、`data.plan.model`、可能存在的 `data.plan.source` 及 `data.confirmed`。`--source` 必须与 `--model` 同用。预览不写配置；即使没有缺失项，也不能用预览替代首次配置。
-- Linux 打包版优先复用当前 `PATH` 中兼容的工具，按需复用或准备 Python、python-dotenv、yt-dlp、FFmpeg、FFprobe、Node.js。源码版的 `setup` 主要通过 pip 准备 Python 组件，不负责补齐整套系统工具。
+- Linux 打包版优先复用当前 `PATH` 中兼容的工具，按需复用或准备 Python、python-dotenv、yt-dlp、yt-dlp-ejs、FFmpeg、FFprobe、Node.js。源码版的 `setup` 主要通过 pip 准备 Python 组件，不负责补齐整套系统工具。
 
 **仅在获得授权后，按需要选择一条：**
 

@@ -27,13 +27,13 @@ Windows、macOS、ARM64 和 Homebrew 暂缓，保留已有版本规则。自动�
 | --- | --- | --- |
 | 随包 | ytd 自身代码、必要的启动或安装入口、依赖声明、版本和许可信息 | 只放无法延后获取的文件；每个额外随包组件须说明原因和体积 |
 | Python 运行环境 | 系统 Python 或独立运行环境 | 由 `setup` 优先复用系统 Python，缺少可用解释器时下载独立 Python |
-| 基础依赖 | 业务所需的第三方 Python 库（如 `python-dotenv`）、yt-dlp、兼容的 JavaScript 运行环境、FFmpeg、FFprobe | 不随包。由 `setup` 复用或补齐；DEB 和 Windows 安装版自动调用，便携版由用户运行 `ytd setup --yes` |
+| 基础依赖 | 业务所需的第三方 Python 库（如 `python-dotenv`、`yt-dlp-ejs`）、yt-dlp、兼容的 JavaScript 运行环境、FFmpeg、FFprobe | 不随包。由 `setup` 复用或补齐；DEB 和 Windows 安装版自动调用，便携版由用户运行 `ytd setup --yes` |
 | 可选组件 | faster-whisper、魔搭下载组件、验证服务、显卡加速组件 | 不随包，不在基础安装时下载；仅在选择对应功能并确认后准备 |
 | 模型权重 | 语音识别模型 | 不随包，不在基础安装时下载；按第 3 节复用公共缓存 |
 
 ### 各种包如何启动安装
 
-- **Linux 安装版**：`.deb` 不内置 Python、第三方库或外部工具。`Depends` 只列 C++ 启动器链接的系统库和 `ca-certificates`，不加版本条件。APT 不检查发行版或工具版本。安装或升级到 `configure` 步骤时，[安装后脚本](tools/deb/postinst) 以发起 sudo 的普通用户身份自动执行 `/usr/bin/ytd setup --yes`，由它复用或补装 Python、`python-dotenv`、yt-dlp、FFmpeg（含 FFprobe）和 Node.js。无法确定普通用户或配置失败时只提示用户自行执行 `ytd setup --yes`，不在 root 账户下配置，不影响 DEB 安装结果。
+- **Linux 安装版**：`.deb` 不内置 Python、第三方库或外部工具。`Depends` 只列 C++ 启动器链接的系统库和 `ca-certificates`，不加版本条件。APT 不检查发行版或工具版本。安装或升级到 `configure` 步骤时，[安装后脚本](tools/deb/postinst) 以发起 sudo 的普通用户身份自动执行 `/usr/bin/ytd setup --yes`，由它复用或补装 Python、`python-dotenv`、`yt-dlp-ejs`、yt-dlp、FFmpeg（含 FFprobe）和 Node.js。无法确定普通用户或配置失败时只提示用户自行执行 `ytd setup --yes`，不在 root 账户下配置，不影响 DEB 安装结果。
 - **Windows 安装版**：安装向导本身不依赖 Python。经确认后以运行用户身份调用同一个 `ytd setup --yes`，不另写一套组件查找和安装逻辑。向导可将 ytd 自身的目录加入用户 `PATH`，不把 Python 和第三方工具目录加进去。
 - **两种便携版**：轻量入口不依赖 Python。未配置时直接提示执行 `setup --yes`，不查找 Python；已配置时直接启动既定运行环境。即使没有 Python，也必须能独立执行 `setup --yes`。
 

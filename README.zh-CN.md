@@ -150,7 +150,7 @@ cd ytd-*-linux-amd64*/
 
 若直接用 root 安装、其他用户要使用或自动配置失败，请以实际使用者身份运行 `ytd setup --yes`，不要加 `sudo`。
 
-两种包都由 `ytd setup --yes` 复用或补装 Python、python-dotenv、yt-dlp、FFmpeg（含 FFprobe）和 Node.js，共用当前用户的配置。已配置可直接调用，解压版用 `./ytd`。本地构建见 [Linux 编译与打包依赖](#linux-编译与打包依赖amd64)。
+两种包都由 `ytd setup --yes` 复用或补装 Python、python-dotenv、yt-dlp、yt-dlp-ejs、FFmpeg（含 FFprobe）和 Node.js，共用当前用户的配置。已配置可直接调用，解压版用 `./ytd`。本地构建见 [Linux 编译与打包依赖](#linux-编译与打包依赖amd64)。
 
 ### 手动检查与更新（Linux amd64）
 
@@ -186,7 +186,7 @@ ytd version                          # 查看接口版本、平台、打包修�
 ytd version --json                   # 第三方程序读取 data.version 和 data.api_version
 ytd doctor                           # 只检查，不安装
 ytd setup                            # 预览缺失项和安装计划
-ytd setup --yes                      # 确认后，仅用 pip 补齐 yt-dlp 和 python-dotenv
+ytd setup --yes                      # 确认后，源码版用 pip 补齐 yt-dlp、yt-dlp-ejs 和 python-dotenv
 ```
 
 链接依赖原项目目录，卸载只需删除该链接。若系统限制 pip 安装，请先创建并激活 Python 虚拟环境，再运行上述命令。视频剪辑需安装 FFmpeg，烧录还需其支持 `subtitles` 滤镜。验证服务、语音识别组件和模型都不是查询的前置条件。

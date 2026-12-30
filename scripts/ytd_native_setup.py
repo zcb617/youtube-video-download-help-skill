@@ -22,12 +22,14 @@ from burn_subtitles import check_libass_support
 from utils import runtime_python_flags
 from whisper_cache import find_cached_model
 from ytd_cli import build_parser, display, selected_model
-from ytd_deps import DependencyError, doctor
+from ytd_deps import DependencyError, doctor, ejs_ready
 
 MANIFEST = Path(__file__).with_name('ytd-dependencies.json')
 WINDOWS = os.name == 'nt'
 TOOL_NAMES = {'yt_dlp': 'yt-dlp', 'ffmpeg': 'ffmpeg', 'ffprobe': 'ffprobe', 'node': 'node'}
+BASE_LIBRARIES = ('python-dotenv', 'yt-dlp-ejs')
 LIBRARIES = {'python-dotenv': ['dotenv', 'load_dotenv'],
+             'yt-dlp-ejs': None,
              'faster-whisper': ['faster_whisper', 'WhisperModel'],
              'modelscope': ['modelscope.hub.snapshot_download', 'snapshot_download'],
              'bgutil-ytdlp-pot-provider': None}
@@ -247,6 +249,10 @@ print(json.dumps(results))
         return {}
 
 
+def library_ready(versions, name):
+    return ejs_ready(versions.get(name)) if name == 'yt-dlp-ejs' else name in versions
+
+
 def venv_requirements(config, data, required):
     base = Path(sys.executable)
     saved = config.get('runtime', 'python', fallback='')
@@ -255,7 +261,7 @@ def venv_requirements(config, data, required):
         try:
             if base.samefile(old_base):
                 versions = library_versions(saved)
-                if all(name in versions for name in required):
+                if all(library_ready(versions, name) for name in required):
                     return Path(saved), versions, []
                 # Keep optional libraries which an earlier explicit setup installed.
                 required.extend(name for name in ('faster-whisper', 'modelscope')
@@ -263,7 +269,7 @@ def venv_requirements(config, data, required):
         except OSError:
             pass
     versions = library_versions(base)
-    return base, versions, [name for name in required if name not in versions]
+    return base, versions, [name for name in required if not library_ready(versions, name)]
 
 
 def install_libraries(data, wheels, required):
@@ -280,7 +286,7 @@ def install_libraries(data, wheels, required):
         if name == Path(name).name and name.startswith(profile + '-'):
             python = root / name / ('Scripts/python.exe' if WINDOWS else 'bin/python')
             versions = library_versions(python)
-            if all(p in versions for p in required):
+            if all(library_ready(versions, p) for p in required):
                 return python
     except OSError:
         pass
@@ -309,10 +315,12 @@ def install_libraries(data, wheels, required):
             # The explicit component wheels are pinned above. For optional
             # transitive wheels rely on the HTTPS PyPI index and its file hashes.
             # Do not execute arbitrary source-distribution build steps.
-            index = ['--only-binary=:all:', '--index-url', 'https://pypi.org/simple'] if len(required) > 1 else ['--no-index', '--no-deps']
+            index = ['--no-index', '--no-deps']
+            if set(required).difference(BASE_LIBRARIES):
+                index = ['--only-binary=:all:', '--index-url', 'https://pypi.org/simple']
             subprocess.run(pip_install + index + pinned, env=pip_env, stdout=sys.stderr, check=True)
         versions = library_versions(python)
-        if any(name not in versions for name in required):
+        if any(not library_ready(versions, name) for name in required):
             raise RuntimeError('隔离环境中的 Python 库安装后无法加载')
         # A later retry can reuse this ready environment even if the model or
         # another dependency failed after the environment was prepared.
@@ -358,7 +366,7 @@ def finish(config, data, args, source, transaction, plan, tool_state=None):
     python = Path(sys.executable)
     libraries = library_versions(python)
     report = make_report(model, python, source, checks, libraries)
-    if not report['checks']['python-dotenv']['available'] or (args.model and
+    if not all(report['checks'][name]['available'] for name in BASE_LIBRARIES) or (args.model and
             (not report['checks']['faster-whisper']['available'] or not report['checks']['model']['available'])):
         raise DependencyError('安装后的 Python 库或模型不可用')
     values = {'python': python, **chosen}
@@ -394,7 +402,7 @@ def manage(config_path, data, source, transaction, args, raw, phase):
         return finish(config, data, args, source, transaction, plan)
     model = args.model or os.getenv('WHISPER_MODEL', 'large')
     prepare = args.model if args.model and not find_cached_model(args.model) else None
-    required = ['python-dotenv']
+    required = list(BASE_LIBRARIES)
     if args.model:
         required.append('faster-whisper')
     if prepare and args.source == 'modelscope':

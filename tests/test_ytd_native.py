@@ -118,6 +118,7 @@ class NativeIntegration(unittest.TestCase):
             raise RuntimeError('原生测试需构建机 ensurepip 自带的 pip wheel，不联网下载')
         dotenv = wheel(assets / 'python_dotenv-1.0-py3-none-any.whl', 'python_dotenv', 'dotenv',
                        'def load_dotenv(*args, **kwargs):\n    return False\n')
+        ejs = wheel(assets / 'yt_dlp_ejs-1.0-py3-none-any.whl', 'yt_dlp_ejs', 'yt_dlp_ejs', '')
         whisper = wheel(assets / 'faster_whisper-1.0-py3-none-any.whl', 'faster_whisper', 'faster_whisper', '''
 from types import SimpleNamespace
 class WhisperModel:
@@ -126,7 +127,8 @@ class WhisperModel:
     def transcribe(self, path, **kwargs):
         return [SimpleNamespace(start=0.0, end=1.0, text='共享模型成功')], SimpleNamespace()
 ''')
-        manifest['wheels'].update({'pip': artifact(pip, pip.name), 'python-dotenv': artifact(dotenv, dotenv.name),
+        manifest['wheels'].update({'yt-dlp-ejs': artifact(ejs, ejs.name),
+                                   'pip': artifact(pip, pip.name), 'python-dotenv': artifact(dotenv, dotenv.name),
                                    'faster-whisper': artifact(whisper, whisper.name)})
         path = assets / 'dependencies.json'
         path.write_text(json.dumps(manifest), encoding='utf-8')
@@ -141,6 +143,7 @@ class WhisperModel:
         subprocess.run([cmake, '--build', str(build), '--parallel', '4'], check=True)
         cls.ytd = build / 'runtime/ytd'
         cls.dotenv_asset = dotenv
+        cls.ejs_asset = ejs
         cls.whisper_asset = whisper
         cls.tool_assets = [binroot / 'yt-dlp', ffmpeg, node]
 
@@ -260,6 +263,7 @@ class WhisperModel:
         original, _ = self.invoke('setup')
         self.assertFalse(original['confirmed'])
         self.assertIn('python', original['plan']['packages'])
+        self.assertIn('yt-dlp-ejs', original['plan']['packages'])
         for name in ('python', 'ffmpeg', 'ffprobe', 'yt-dlp', 'node'):
             self.assertFalse(original['checks'][name]['available'])
         doctor, _ = self.invoke('doctor')
@@ -286,6 +290,7 @@ class WhisperModel:
         report, logs = self.invoke('setup', '--yes')
         self.assertTrue(report['confirmed'])
         self.assertIn('下载并验证独立 Python', logs)
+        self.assertEqual(report['checks']['yt-dlp-ejs']['version'], '1.0')
         self.assertFalse(report['checks']['faster-whisper']['available'])
         config = self.read_config()
         self.assertEqual(config['setup']['setup_completed'], '1')
@@ -458,7 +463,7 @@ class WhisperModel:
         user_site = Path(subprocess.check_output([python, '-m', 'site', '--user-site'],
                                                  env=self.env, text=True).strip())
         self.assertTrue(user_site.is_relative_to(self.home))
-        for asset in (self.dotenv_asset, self.whisper_asset):
+        for asset in (self.dotenv_asset, self.ejs_asset, self.whisper_asset):
             with zipfile.ZipFile(asset) as fixture:
                 fixture.extractall(user_site)
         model = self.home / 'ms/models/Systran/faster-whisper-base'
@@ -467,7 +472,7 @@ class WhisperModel:
             (model / name).write_text('fixture', encoding='utf-8')
         for args in [('setup',), ('setup', '--yes'), ('doctor',)]:
             report, logs = self.invoke(*args, '--model', 'base')
-            for name in ('python-dotenv', 'faster-whisper'):
+            for name in ('python-dotenv', 'yt-dlp-ejs', 'faster-whisper'):
                 self.assertEqual(report['checks'][name]['version'], '1.0')
             if args[0] == 'setup':
                 self.assertEqual(report['plan'], {'packages': [], 'model': None})
@@ -489,6 +494,8 @@ class WhisperModel:
                                                  'import sysconfig;print(sysconfig.get_path("purelib"))'],
                                                 env=self.env, text=True).strip())
         with zipfile.ZipFile(self.dotenv_asset) as fixture:
+            fixture.extractall(libraries)
+        with zipfile.ZipFile(self.ejs_asset) as fixture:
             fixture.extractall(libraries)
         self.tools(bindir)
         self.env['PATH'] = str(bindir)

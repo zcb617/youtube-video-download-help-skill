@@ -2,6 +2,11 @@
 
 记录面向用户和第三方调用者的改动。版本号和打包方式见 [版本规则](VERSIONING.md)。更早的脚本修复记录见 [FIXES_AND_IMPROVEMENTS.md](FIXES_AND_IMPROVEMENTS.md)。
 
+## 0.2.1
+
+- 源码版和 Linux 打包版的 `ytd setup --yes` 会补装 YouTube 验证脚本组件 `yt-dlp-ejs`，或将低于 0.9.0 的版本升级。已配置的用户可重新运行该命令补齐组件。
+- `ytd doctor` 新增 `yt-dlp-ejs` 版本和可用状态检查。
+
 ## 0.2.0
 
 - 新增 `ytd download URL --transcript-only`：优先获取原语言字幕；不可用时只下载原声音频，用本地模型转写。输出 TXT 全文和带时间分段的 JSON，不下载画面。
