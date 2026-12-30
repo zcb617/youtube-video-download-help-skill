@@ -190,6 +190,22 @@ class DownloadVideoTests(unittest.TestCase):
              self.assertRaisesRegex(ValueError, '播放列表|合集'):
             downloader.download_video('https://example.com/video', tmp)
 
+    def test_channel_info_without_avatar_never_uses_banner(self):
+        url = 'https://www.youtube.com/@example'
+        info = {'channel_id': 'UC' + 'a' * 22, 'channel_follower_count': 0,
+                'thumbnail': 'https://example.org/cover',
+                'thumbnails': [{'id': 'banner_uncropped', 'url': 'https://example.org/banner'}]}
+        completed = subprocess.CompletedProcess([], 0, json.dumps(info), '')
+        with patch.object(downloader, 'run_tool', return_value=completed), \
+             patch.object(sys, 'argv', ['download_video.py', url, '--channel-info']), \
+             contextlib.redirect_stdout(io.StringIO()) as output:
+            self.assertEqual(downloader.main(), 0)
+        data = json.loads(output.getvalue())
+        self.assertIsNone(data['avatarUrl'])
+        self.assertEqual(data['bannerUrl'], 'https://example.org/banner')
+        self.assertEqual(data['subscriberCount'], 0)
+        self.assertTrue(data['channelUrl'].endswith(info['channel_id']))
+
     def test_generic_info_cli_returns_only_json(self):
         info = {'id': '1', 'title': 'Example'}
         stdout = io.StringIO()

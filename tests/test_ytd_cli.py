@@ -73,6 +73,8 @@ class CommandTests(unittest.TestCase):
         self.assertIn('--start', self.invoke('--json', 'subtitle', 'extract', '--help')['text'])
         for args in [[], ['info'], ['list', CHANNEL, '--limit', '0'], ['info', CHANNEL],
                      ['list', 'https://example.org/@example'], ['subtitle'],
+                     ['channel', VIDEO], ['channel', 'https://example.org/@example'],
+                     ['channel', 'https://youtube.com/playlist?list=PL123'],
                      ['clip', 'input', '--start', 'NaN', '--end', '1', '-o', 'out'],
                      ['clip', 'input', '--start', '2', '--end', '1', '-o', 'out']]:
             with self.subTest(args=args):
@@ -133,6 +135,22 @@ else:
     print('progress')
     print('__YT_DLP_VIDEO_PATH__' + json.dumps(str(path)))
 ''')
+
+    def test_channel_metadata_without_video_entries(self):
+        self.executable('yt-dlp', '''import json, sys
+args = sys.argv
+assert all(x in args for x in ['--ignore-config', '--simulate', '--flat-playlist', '--dump-single-json'])
+assert args[args.index('--playlist-items') + 1] == '1:0'
+print(json.dumps({'channel_id': 'UC' + 'a' * 22, 'channel': '示例频道', 'description': '简介',
+                  'thumbnails': [{'id': 'avatar_uncropped', 'url': 'https://example.org/avatar'},
+                                 {'id': 'banner_uncropped', 'url': 'https://example.org/banner'}]}))
+''')
+        data = self.invoke('channel', CHANNEL, '--json')
+        self.assertEqual(data['channelName'], '示例频道')
+        self.assertEqual(data['avatarUrl'], 'https://example.org/avatar')
+        self.assertEqual(data['bannerUrl'], 'https://example.org/banner')
+        self.assertIsNone(data['subscriberCount'])
+        self.assertIn('头像：https://example.org/avatar', self.invoke('channel', CHANNEL))
 
     def test_info_list_download_and_failure(self):
         self.fake_downloader()

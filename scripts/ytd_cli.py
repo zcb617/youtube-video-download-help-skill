@@ -138,6 +138,10 @@ def build_parser():
                 [f'info {video}', f'info {video} --json'],
                 '显示标题、频道、时长和网址；用 --json 获取更多字段。')
     video_options(p)
+    p = command(commands, 'channel', '查询 YouTube 频道资料和博主头像', remote,
+                ['channel "https://www.youtube.com/@YouTube" --json'],
+                '返回频道名称、ID、网址、头像、横幅、简介和订阅人数，不下载图片或视频。')
+    p.add_argument('url', metavar='URL', help='YouTube 频道网址，例如 https://www.youtube.com/@YouTube')
     p = command(commands, 'list', '列出 YouTube 频道或播放列表中的视频', remote,
                 ['list "https://www.youtube.com/@YouTube/videos" --limit 5'],
                 '只列出视频，不下载。查询单个视频请用 ytd info。')
@@ -394,6 +398,8 @@ def remote(args):
         validate_download_options(args)
         if args.transcript_only:
             return download_transcript(args, partial(backend.build_info_command, no_po_token=args.no_po_token), url)
+    if args.command == 'channel':
+        return backend.fetch_channel_info(url, ignore_config=True)
     if args.command == 'list':
         if not backend.is_youtube_url(url) or classify_youtube_url(url) not in ('channel', 'playlist'):
             raise ValueError('list 需要 YouTube 频道或播放列表网址')
@@ -587,6 +593,11 @@ def display(data):
             print(f"PO Token 插件：{data['plugin_version'] or '未安装'}")
             print(f"PO Token 服务端：{'已准备' if data['server_prepared'] else '未准备'}（{data['entry']}）")
             print(f"服务探测（{data['url']}）：{'运行中' if data['running'] else '未运行'}")
+    elif 'avatarUrl' in data:
+        for key, label in [('channelName', '频道'), ('channelId', '频道 ID'), ('channelUrl', '网址'),
+                           ('avatarUrl', '头像'), ('bannerUrl', '横幅'), ('subscriberCount', '订阅人数'),
+                           ('description', '简介')]:
+            print(f"{label}：{data[key] if data[key] is not None else '未提供'}")
     elif not display_content(data):
         print(data['title'] or data['id'])
         for key, label in [('channel', '频道'), ('duration', '时长（秒）'), ('webpage_url', '网址')]:

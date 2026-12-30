@@ -194,6 +194,7 @@ ytd setup --yes                      # 确认后，源码版用 pip 补齐 yt-dl
 ```bash
 URL='https://www.youtube.com/watch?v=jNQXAC9IVRw'
 ytd info "$URL"
+ytd channel 'https://www.youtube.com/@YouTube' --json
 ytd list 'https://www.youtube.com/@YouTube/videos' --limit 10
 ytd download "$URL" -o ./downloads --json
 ytd download "$URL" --no-subtitles                 # 只要视频

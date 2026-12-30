@@ -9,6 +9,7 @@
 | 用户意图 | 首选调用或操作 | 下一步看什么 |
 |---|---|---|
 | 看标题、时长、发布时间、播放量或封面地址 | `ytd info` | `data.title`、`data.duration` 等，不下载视频 |
+| 查询博主资料和头像 | `ytd channel` | `data.avatarUrl` 是频道头像，不是视频封面 |
 | 列出 YouTube 频道或播放列表的前 N 条 | `ytd list` | `data.entries`，不下载视频 |
 | 下载指定的多条视频 | 先 `list`，再对选中的每条 `url` 调用 `download` | 分别记录每条成功或失败，不把频道地址交给 `download` |
 | 只要视频，不要字幕 | `ytd download --no-subtitles` | `data.video_path` |
@@ -95,6 +96,16 @@ ytd info "$URL" --no-po-token --json
 - 必填 `URL`：下载工具 yt-dlp 支持的单视频 HTTP/HTTPS 页面或媒体直链。`info` 和 `download` 均不接受频道或播放列表作为单视频。
 - `--no-po-token`：跳过可选的 YouTube 验证服务，仅 `info`、`download` 支持。默认在服务启用且可用时使用。
 - `data` 字段：`id`、`title`、`duration`（秒）、`upload_date`、`timestamp`、`view_count`、`like_count`、`comment_count`、`channel`、`channel_id`、`channel_url`、`uploader`、`uploader_id`、`thumbnail`、`thumbnails`、`language`、`webpage_url`、`live_status`。平台未提供的值可为 `null`，不能当作 0。此命令不返回逐字稿。
+
+### 3.2.1 `channel`：查询 YouTube 频道资料
+
+```bash
+ytd channel "https://www.youtube.com/@YouTube" --json
+```
+
+- 只接受频道网址（如 `/@名称`、`/channel/频道ID`，也可带 `/videos` 或 `/shorts`）。不列出视频，不下载图片。
+- `data`：`channelId`、`channelName`、`channelUrl`、`avatarUrl`（头像）、`bannerUrl`（横幅）、`description`、`subscriberCount`（订阅人数）。未提供的图片或订阅数为 `null`，不要用视频封面替代头像或将未知订阅数记作 0。
+- 原 Python 入口：`python3 scripts/download_video.py "https://www.youtube.com/@YouTube" --channel-info --ignore-config`，直接输出上述 `data` 对象。
 
 ### 3.3 `list`：枚举频道或播放列表
 

@@ -287,14 +287,46 @@ def build_channel_list_command(url: str, limit: int,
     if limit <= 0:
         raise ValueError("--limit 必须是正整数")
 
-    command = [runtime_tool('YT_DLP', 'yt-dlp'), '--simulate', '--flat-playlist', '--playlist-end', str(limit),
-               '--dump-json', '--no-warnings']
+    return _flat_command(url, ['--playlist-end', str(limit), '--dump-json'], ignore_config)
+
+
+def _flat_command(url: str, options: list, ignore_config: bool) -> list:
+    command = [runtime_tool('YT_DLP', 'yt-dlp'), '--simulate', '--flat-playlist', *options, '--no-warnings']
     if os.getenv('YTD_NATIVE_RUNTIME') == '1':
         command.extend(['--no-js-runtimes', '--js-runtimes', _node_runtime()])
     _append_common_args(command, ignore_config=ignore_config)
     if os.getenv('PO_TOKEN_ENABLED', 'true').lower() != 'true':
         command.extend(['--extractor-args', 'youtube:fetch_pot=never'])
     return command + [url]
+
+
+def fetch_channel_info(url: str, ignore_config: bool = False) -> dict:
+    """只取频道本身的资料；空范围避免展开视频或子栏目。"""
+    if not is_youtube_url(url) or classify_youtube_url(url) != 'channel':
+        raise ValueError('查询频道资料需要 YouTube 频道网址')
+    command = _flat_command(url, ['--playlist-items', '1:0', '--dump-single-json'], ignore_config)
+    result = run_tool(command, capture_output=True, text=True)
+    if result.returncode != 0:
+        raise RuntimeError(f'查询频道失败: {sanitize_sensitive_text(result.stderr.strip())}')
+    try:
+        info = json.loads(result.stdout)
+    except json.JSONDecodeError as exc:
+        raise RuntimeError('yt-dlp 返回了无效的频道 JSON') from exc
+    if not isinstance(info, dict) or not info.get('channel_id'):
+        raise RuntimeError('yt-dlp 未返回频道 ID，无法确认频道资料')
+
+    # 图片列表混有横幅和头像，不能把默认缩略图当作头像。
+    images = {item.get('id'): item['url'] for item in info.get('thumbnails') or []
+              if isinstance(item, dict) and is_web_url(item.get('url'))}
+    return {
+        'channelId': info['channel_id'],
+        'channelName': info.get('channel') or info.get('uploader') or info.get('title'),
+        'channelUrl': info.get('channel_url') or f"https://www.youtube.com/channel/{info['channel_id']}",
+        'avatarUrl': images.get('avatar_uncropped'),
+        'bannerUrl': images.get('banner_uncropped'),
+        'description': info.get('description'),
+        'subscriberCount': info.get('channel_follower_count'),
+    }
 
 
 def enumerate_videos(url: str, limit: int, ignore_config: bool = False) -> dict:
@@ -598,6 +630,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help=argparse.SUPPRESS)
     parser.add_argument('--info-only', action='store_true',
                         help='只查询单视频元数据，并将 JSON 写到标准输出')
+    parser.add_argument('--channel-info', action='store_true',
+                        help='只查询 YouTube 频道资料（含头像和横幅），输出 JSON')
     parser.add_argument('--limit', type=int,
                         help='枚举频道/播放列表的前 N 条视频，输出 JSON')
     parser.add_argument('--no-po-token', action='store_true',
@@ -613,7 +647,7 @@ def parse_cli_args(argv=None):
     """解析 CLI，同时保护旧调用中以 ``-`` 开头的第二个位置参数。"""
     raw_args = list(sys.argv[1:] if argv is None else argv)
     help_or_option = {
-        '-h', '--help', '--info-only', '--limit', '--no-po-token',
+        '-h', '--help', '--info-only', '--channel-info', '--limit', '--no-po-token',
         '--ignore-config', '--output-dir',
     }
     second_is_known_option = (
@@ -653,6 +687,8 @@ def main() -> int:
         return 0 if upgrade_ytdlp() else 1
     if not args.url:
         parser.error('请提供视频网址，或使用 --upgrade-ytdlp')
+    if args.channel_info and (args.info_only or args.limit is not None or args.output_dir is not None):
+        parser.error('--channel-info 不能与 --info-only、--limit 或输出目录同时使用')
     if args.info_only and args.limit is not None:
         parser.error('--info-only 与 --limit 不能同时使用')
     if args.limit is not None and args.output_dir is not None:
@@ -661,6 +697,10 @@ def main() -> int:
     try:
         if not is_web_url(args.url):
             raise ValueError(f"无效的视频网址: {sanitize_sensitive_text(args.url)}")
+        if args.channel_info:
+            result = fetch_channel_info(args.url, ignore_config=args.ignore_config)
+            print(json.dumps(result, indent=2, ensure_ascii=False))
+            return 0
         if args.limit is not None:
             result = enumerate_videos(args.url, args.limit,
                                       ignore_config=args.ignore_config)

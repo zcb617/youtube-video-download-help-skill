@@ -192,7 +192,7 @@ ytd subtitle burn clip.mp4 bilingual.srt -o result.mp4 --json
 
    脚本也接受 `yt-dlp` 支持的其他 HTTP/HTTPS 视频页面和视频直链，例如 X 视频的 MP4 地址；每次下载一个视频。非 YouTube 网址仅下载视频，不自动下载字幕或调用 Whisper。X 长文网址如果不能被 `yt-dlp` 解析，需要提供实际的视频地址。
 
-   只读查询可使用 `--info-only --ignore-config --no-po-token` 输出视频元数据 JSON；YouTube 频道/播放列表可使用 `--limit 5` 枚举前 5 条。旧的 `<youtube_url> [output_dir]` 下载调用仍可照常使用，`--upgrade-ytdlp` 会显式升级 yt-dlp。
+   只读查询可使用 `--info-only --ignore-config --no-po-token` 输出视频元数据 JSON；YouTube 频道可使用 `--channel-info` 查询头像、横幅及频道资料；频道/播放列表可使用 `--limit 5` 枚举前 5 条。旧的 `<youtube_url> [output_dir]` 下载调用仍可照常使用，`--upgrade-ytdlp` 会显式升级 yt-dlp。
 
 3. 对 YouTube 视频，脚本会：
    - 下载视频（最高 1080p，mp4 格式）

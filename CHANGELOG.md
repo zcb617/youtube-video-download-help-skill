@@ -2,6 +2,10 @@
 
 记录面向用户和第三方调用者的改动。版本号和打包方式见 [版本规则](VERSIONING.md)。更早的脚本修复记录见 [FIXES_AND_IMPROVEMENTS.md](FIXES_AND_IMPROVEMENTS.md)。
 
+## 0.2.3
+
+- 新增 YouTube 频道资料查询功能。通过 `ytd channel` 或 Python 脚本的 `--channel-info` 参数，可获取频道 ID、名称、网址、博主头像、横幅、简介和订阅人数（如平台提供）。
+
 ## 0.2.2
 
 - 新增 `ytd po-token` 子命令（`prepare`、`status`、`serve`），支持将 `bgutil-ytdlp-pot-provider` 插件与本地 Node 服务端准备缓存到 ytd 数据目录，并按需在前台托管运行（支持 `--port 0` 自动分配空闲端口、`--auto-prepare`、`--ready-file` 及终止信号清理）。
