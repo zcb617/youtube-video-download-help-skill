@@ -113,12 +113,23 @@ def validate_proxy(proxy: str) -> str:
     return proxy
 
 
-def check_po_token_server(url: str = "http://127.0.0.1:4416") -> bool:
+DEFAULT_PO_TOKEN_URL = "http://127.0.0.1:4416"
+
+
+def _po_token_provider_url() -> str:
+    return (os.getenv('PO_TOKEN_PROVIDER_URL', DEFAULT_PO_TOKEN_URL).strip().rstrip('/') or DEFAULT_PO_TOKEN_URL)
+
+
+def check_po_token_server(url: str = DEFAULT_PO_TOKEN_URL) -> bool:
     """检查 PO Token 服务是否运行。"""
+    base = (url or DEFAULT_PO_TOKEN_URL).strip().rstrip('/')
+    if not base:
+        return False
     try:
         import urllib.request
-        urllib.request.urlopen(f"{url}/ping", timeout=2)
-        return True
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(f"{base}/ping", timeout=2) as response:
+            return 200 <= getattr(response, 'status', 200) < 300
     except Exception:
         return False
 
@@ -145,12 +156,20 @@ def _append_common_args(command: list, ignore_config: bool = False) -> list:
     return command
 
 
-def _append_po_token_args(command: list, enabled: bool) -> list:
+def _append_po_token_args(command: list, enabled: bool, provider_url: str = '',
+                          *, disable: bool = False) -> list:
     if enabled:
         command.extend([
             '--remote-components', 'ejs:github',
             '--extractor-args', 'youtube:player_client=mweb',
         ])
+        normalized = provider_url.strip().rstrip('/')
+        if normalized and normalized != DEFAULT_PO_TOKEN_URL:
+            command.extend([
+                '--extractor-args', f'youtubepot-bgutilhttp:base_url={normalized}',
+            ])
+    elif disable:
+        command.extend(['--extractor-args', 'youtube:fetch_pot=never'])
     return command
 
 
@@ -171,13 +190,16 @@ def build_info_command(url: str, no_po_token: bool = False,
     _append_common_args(command, ignore_config=ignore_config)
 
     if youtube:
+        po_token_enabled = os.getenv('PO_TOKEN_ENABLED', 'true').lower() == 'true'
+        po_token_url = _po_token_provider_url()
         if use_po_token is None:
-            po_token_enabled = os.getenv('PO_TOKEN_ENABLED', 'true').lower() == 'true'
-            po_token_url = os.getenv('PO_TOKEN_PROVIDER_URL', 'http://127.0.0.1:4416')
             use_po_token = (
                 not no_po_token and po_token_enabled and check_po_token_server(po_token_url)
             )
-        _append_po_token_args(command, use_po_token)
+        _append_po_token_args(
+            command, use_po_token, po_token_url,
+            disable=(no_po_token or not po_token_enabled),
+        )
         cookies_path = os.getenv('YOUTUBE_COOKIES_PATH', '').strip()
         if cookies_path and Path(cookies_path).is_file():
             command.extend(['--cookies', cookies_path])
@@ -211,7 +233,8 @@ def fetch_video_info(url: str, no_po_token: bool = False,
 def build_download_command(url: str, output_template: str,
                            use_po_token: bool = False,
                            cookies_path: str = '',
-                           ignore_config: bool = False, *, download_subtitles: bool = True) -> list:
+                           ignore_config: bool = False, *, download_subtitles: bool = True,
+                           po_token_url: str = '', disable_po_token: bool = False) -> list:
     """构造下载命令，便于复用和单测验证配置注入。"""
     max_height = get_max_video_height()
     youtube = is_youtube_url(url)
@@ -227,7 +250,7 @@ def build_download_command(url: str, output_template: str,
         # When installed in different directories its internal lookup uses PATH.
     _append_common_args(command, ignore_config=ignore_config)
     if youtube:
-        _append_po_token_args(command, use_po_token)
+        _append_po_token_args(command, use_po_token, po_token_url, disable=disable_po_token)
 
     command.extend([
         '--format',
@@ -268,7 +291,10 @@ def build_channel_list_command(url: str, limit: int,
                '--dump-json', '--no-warnings']
     if os.getenv('YTD_NATIVE_RUNTIME') == '1':
         command.extend(['--no-js-runtimes', '--js-runtimes', _node_runtime()])
-    return _append_common_args(command, ignore_config=ignore_config) + [url]
+    _append_common_args(command, ignore_config=ignore_config)
+    if os.getenv('PO_TOKEN_ENABLED', 'true').lower() != 'true':
+        command.extend(['--extractor-args', 'youtube:fetch_pot=never'])
+    return command + [url]
 
 
 def enumerate_videos(url: str, limit: int, ignore_config: bool = False) -> dict:
@@ -383,7 +409,7 @@ def download_video(url: str, output_dir: str = None,
     print(f"   输出目录: {output_dir}")
 
     po_token_enabled = os.getenv('PO_TOKEN_ENABLED', 'true').lower() == 'true'
-    po_token_url = os.getenv('PO_TOKEN_PROVIDER_URL', 'http://127.0.0.1:4416')
+    po_token_url = _po_token_provider_url()
     use_po_token = (
         youtube and not no_po_token and po_token_enabled and check_po_token_server(po_token_url)
     )
@@ -432,6 +458,8 @@ def download_video(url: str, output_dir: str = None,
         url, output_template, use_po_token=use_po_token,
         cookies_path=cookies_path, ignore_config=ignore_config,
         download_subtitles=download_subtitles,
+        po_token_url=po_token_url,
+        disable_po_token=(no_po_token or not po_token_enabled),
     )
     download_result = run_tool(download_cmd, capture_output=True, text=True)
     if download_result.returncode != 0:

@@ -2,6 +2,12 @@
 
 记录面向用户和第三方调用者的改动。版本号和打包方式见 [版本规则](VERSIONING.md)。更早的脚本修复记录见 [FIXES_AND_IMPROVEMENTS.md](FIXES_AND_IMPROVEMENTS.md)。
 
+## 0.2.2
+
+- 新增 `ytd po-token` 子命令（`prepare`、`status`、`serve`），支持将 `bgutil-ytdlp-pot-provider` 插件与本地 Node 服务端准备缓存到 ytd 数据目录，并按需在前台托管运行（支持 `--port 0` 自动分配空闲端口、`--auto-prepare`、`--ready-file` 及终止信号清理）。
+- 使用自定义 `PO_TOKEN_PROVIDER_URL` 时自动向 `yt-dlp` 传递 `youtubepot-bgutilhttp:base_url`；显式禁用 PO Token 时传递 `youtube:fetch_pot=never`，避免访问外部默认端口；本机 `/ping` 探测绕过系统 HTTP 代理。
+- 原生启动器透传 `YTD_DATA_DIR`，保持打包版与源码版数据目录一致。
+
 ## 0.2.1
 
 - 源码版和 Linux 打包版的 `ytd setup --yes` 会补装 YouTube 验证脚本组件 `yt-dlp-ejs`，或将低于 0.9.0 的版本升级。已配置的用户可重新运行该命令补齐组件。

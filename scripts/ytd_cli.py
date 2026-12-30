@@ -255,6 +255,28 @@ def build_parser():
     model_option(p, '额外准备语音识别组件和指定模型', '--model')
     source_option(p)
     p.add_argument('--yes', action='store_true', help='确认执行安装计划，不再询问')
+
+    po_token = commands.add_parser(
+        'po-token', help='准备、检查或按需运行 YouTube PO Token 验证服务',
+        description='管理 bgutil-ytdlp-pot-provider 验证服务，供 YouTube 免登录采集按需使用。',
+        examples=['po-token prepare', 'po-token status --json', 'po-token serve --port 4416',
+                  'po-token serve --port 0 --auto-prepare --ready-file ./ready.json'])
+    po_tokens = po_token.add_subparsers(dest='action', title='PO Token 子命令', metavar='ACTION', required=True)
+    command(po_tokens, 'prepare', '准备 PO Token 插件与本地 Node 服务端（幂等缓存）', run_po_token_prepare,
+            ['po-token prepare', 'po-token prepare --json'],
+            '如尚未安装 bgutil-ytdlp-pot-provider 插件或服务端，将自动安装并编译缓存到 ytd 数据目录。')
+    p = command(po_tokens, 'status', '检查 PO Token 准备情况与服务运行状态', run_po_token_status,
+                ['po-token status', 'po-token status --json'],
+                '检查插件安装状态、服务端缓存及指定地址的 /ping 可达性。')
+    p.add_argument('--url', metavar='URL', help='探测的服务地址，默认读取 PO_TOKEN_PROVIDER_URL 或 http://127.0.0.1:4416')
+    p = command(po_tokens, 'serve', '在前台运行 PO Token 验证服务，收到终止信号后自动关闭', run_po_token_serve,
+                ['po-token serve', 'po-token serve --port 0 --auto-prepare --ready-file ./ready.json'],
+                '仅允许监听本机回环地址。--port 0 自动选择空闲端口；就绪后可写入 --ready-file 供调用方读取。')
+    p.add_argument('--host', default='127.0.0.1', metavar='HOST', help='监听地址（仅限本机回环），默认 127.0.0.1')
+    p.add_argument('--port', type=non_negative_int, default=4416, metavar='PORT',
+                   help='监听端口（0 表示自动选择空闲端口），默认 4416')
+    p.add_argument('--auto-prepare', action='store_true', help='尚未准备服务端或插件时自动执行准备流程')
+    p.add_argument('--ready-file', type=Path, metavar='FILE', help='服务就绪后原子写入包含 url/port/pid 的 JSON 文件')
     return root
 
 
@@ -273,6 +295,26 @@ def run_setup(args):
     if args.source and not args.model:
         raise ValueError('--source 需要指定 --model')
     return setup(args.model, args.yes, args.source or 'huggingface')
+
+
+def run_po_token_prepare(_args):
+    import ytd_po_token
+    return ytd_po_token.prepare()
+
+
+def run_po_token_status(args):
+    import ytd_po_token
+    return ytd_po_token.status(args.url)
+
+
+def run_po_token_serve(args):
+    import ytd_po_token
+    return ytd_po_token.serve(
+        host=args.host,
+        port=args.port,
+        auto_prepare=args.auto_prepare,
+        ready_file=args.ready_file,
+    )
 
 
 def validate_download_options(args):
@@ -534,6 +576,17 @@ def display(data):
             print('字幕：' + (data['subtitle_path'] or '无'))
         if 'report_path' in data:
             print('转写报告：' + data['report_path'])
+    elif data.get('po_token'):
+        if data.get('prepared'):
+            state = '已新准备' if data.get('changed') else '已就绪'
+            print(f"PO Token 服务{state}（版本 {data['version']}，插件 {data['plugin_version']}）")
+            print(f"入口：{data['entry']}")
+        elif data.get('stopped'):
+            print(f"PO Token 服务已停止（{data['url']}）")
+        else:
+            print(f"PO Token 插件：{data['plugin_version'] or '未安装'}")
+            print(f"PO Token 服务端：{'已准备' if data['server_prepared'] else '未准备'}（{data['entry']}）")
+            print(f"服务探测（{data['url']}）：{'运行中' if data['running'] else '未运行'}")
     elif not display_content(data):
         print(data['title'] or data['id'])
         for key, label in [('channel', '频道'), ('duration', '时长（秒）'), ('webpage_url', '网址')]:

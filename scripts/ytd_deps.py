@@ -90,7 +90,7 @@ def doctor(model, *, tool_checks=None, libraries=None, probe_service=True, repor
     if probe_service and dotenv and os.getenv('PO_TOKEN_ENABLED', 'true').lower() == 'true':
         from download_video import check_po_token_server
         running = check_po_token_server(os.getenv('PO_TOKEN_PROVIDER_URL', 'http://127.0.0.1:4416'))
-    check('po-token', None, '验证服务未启用或未运行，按需运行 start_po_token_service.sh', running)
+    check('po-token', None, '验证服务未启用或未运行，可按需运行 ytd po-token serve', running)
     hint = f'运行 ytd setup --model {model} --yes' if model in MODEL_SIZES else '需要安装 faster-whisper'
     whisper = check('faster-whisper', package('faster-whisper'), hint)
     check('modelscope', package('modelscope'), '仅从魔搭下载新模型时需要')

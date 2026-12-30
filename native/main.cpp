@@ -581,7 +581,7 @@ int main_impl(const Args &args) {
 #endif
         auto python = utf8_path(config.get("runtime", "python"));
         if (!python.is_absolute()) return failure(machine, 1, "配置中的 runtime.python 不是绝对路径");
-        Environment changes{{"YTD_NATIVE_RUNTIME", "1"}};
+        Environment changes{{"YTD_NATIVE_RUNTIME", "1"}, {"YTD_DATA_DIR", path_text(data_path())}};
         std::vector<fs::path> selected;
         const char *variables[] = {"YTD_RUNTIME_YT_DLP", "YTD_RUNTIME_FFMPEG", "YTD_RUNTIME_FFPROBE", "YTD_RUNTIME_NODE"};
         for (size_t i = 0; i < sizeof(tools) / sizeof(*tools); ++i) {
