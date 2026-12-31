@@ -5,6 +5,7 @@
 """
 
 import argparse
+import configparser
 import re
 import os
 import subprocess
@@ -20,6 +21,21 @@ class DependencyError(RuntimeError):
 
 # GPU 编号只能是非负整数；区分未指定设备（None）和只传 --gpu。
 AUTO_GPU = -1
+
+
+def user_config():
+    windows = os.name == 'nt'
+    root = Path(os.getenv('APPDATA' if windows else 'XDG_CONFIG_HOME', ''))
+    if not root.is_absolute():
+        root = Path.home() / ('AppData/Roaming' if windows else '.config')
+    path = root / 'ytd/config.ini'
+    config = configparser.ConfigParser(interpolation=None, strict=False, delimiters=('=',),
+                                       default_section='__ytd_no_defaults__')
+    try:
+        config.read(path, encoding='utf-8-sig')
+    except configparser.Error as exc:
+        raise ValueError(f'无法解析配置文件：{path}') from exc
+    return path, config
 
 
 def non_negative_int(value):

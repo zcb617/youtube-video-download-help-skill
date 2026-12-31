@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import sys
 
-from utils import AUTO_GPU, classify_youtube_url, non_negative_int, time_to_seconds
+from utils import AUTO_GPU, classify_youtube_url, non_negative_int, time_to_seconds, user_config
 from youtube_transcript import TranscriptError, cancellation_signals, fetch_transcript, task_directory, video_id_from_url
 from ytd_content_tools import add_content_commands, display_content
 from ytd_deps import DependencyError, doctor, ffmpeg_path, local_model, setup
@@ -68,6 +68,9 @@ def build_parser():
         description = summary + ('\n' + detail if detail else '')
         parser = group.add_parser(name, help=summary, description=description, examples=examples)
         parser.set_defaults(handler=handler)
+        if handler is remote:
+            parser.add_argument('--cookies', metavar='FILE',
+                                help='YouTube 登录凭证文件，支持相对路径和 ~\n优先级：--cookies > config.ini [youtube] cookies > YOUTUBE_COOKIES_PATH')
         return parser
 
     command(commands, 'version', '显示版本、平台和打包信息', lambda a: version_info(),
@@ -378,15 +381,35 @@ def save_transcript(output, paths, result):
             raise
 
 
+def youtube_cookies(value):
+    if value is None:
+        path, config = user_config()
+        value = config.get('youtube', 'cookies', fallback='')
+        if value and not Path(value).expanduser().is_absolute():
+            value = path.parent / value
+        if not value:
+            value = os.getenv('YOUTUBE_COOKIES_PATH', '').strip()
+            if not value:
+                return ''
+    file = Path(value).expanduser().absolute()
+    if not file.is_file() or not os.access(file, os.R_OK):
+        raise ValueError(f'Cookies 文件不存在或不可读：{file}')
+    return str(file)
+
+
 def remote(args):
     import download_video as backend
     url = args.url.strip()
+    youtube = backend.is_youtube_url(url)
+    if not youtube and args.cookies is not None:
+        raise ValueError('--cookies 仅支持 YouTube 网址')
+    cookies = youtube_cookies(args.cookies) if youtube else ''
     if args.command == 'download':
         validate_download_options(args)
         if args.transcript_only:
-            return download_transcript(args, partial(backend.build_info_command, no_po_token=args.no_po_token), url)
+            return download_transcript(args, partial(backend.build_info_command, no_po_token=args.no_po_token, cookies_path=cookies), url)
     if args.command == 'channel':
-        return backend.fetch_channel_info(url, ignore_config=True)
+        return backend.fetch_channel_info(url, ignore_config=True, cookies_path=cookies)
     if args.command == 'list':
         if not backend.is_youtube_url(url) or classify_youtube_url(url) not in ('channel', 'playlist'):
             raise ValueError('list 需要 YouTube 频道或播放列表网址')
@@ -395,9 +418,9 @@ def remote(args):
     else:
         backend.require_video_url(url)
     if args.command == 'list':
-        return backend.enumerate_videos(url, args.limit, ignore_config=True)
+        return backend.enumerate_videos(url, args.limit, ignore_config=True, cookies_path=cookies)
     if args.command == 'info':
-        return backend.fetch_video_info(url, no_po_token=args.no_po_token, ignore_config=True)
+        return backend.fetch_video_info(url, no_po_token=args.no_po_token, ignore_config=True, cookies_path=cookies)
 
     def generate(video_path, output_dir):
         # 只有视频下载成功且没有现成字幕时，才检查转写依赖。
@@ -415,7 +438,7 @@ def remote(args):
         return path
 
     return backend.download_video(url, args.output.resolve(), no_po_token=args.no_po_token,
-                                  ignore_config=True, auto_transcribe=args.auto_transcribe,
+                                  ignore_config=True, cookies_path=cookies, auto_transcribe=args.auto_transcribe,
                                   download_subtitles=not args.no_subtitles, transcriber=generate)
 
 

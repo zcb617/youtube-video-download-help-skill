@@ -180,7 +180,7 @@ def _node_runtime():
 
 def build_info_command(url: str, no_po_token: bool = False,
                        ignore_config: bool = False,
-                       use_po_token: bool = None) -> list:
+                       use_po_token: bool = None, *, cookies_path: str = None) -> list:
     """构造单视频元数据查询命令。"""
     command = [runtime_tool('YT_DLP', 'yt-dlp'), '--simulate', '--no-playlist', '--dump-single-json',
                '--no-warnings']
@@ -200,7 +200,8 @@ def build_info_command(url: str, no_po_token: bool = False,
             command, use_po_token, po_token_url,
             disable=(no_po_token or not po_token_enabled),
         )
-        cookies_path = os.getenv('YOUTUBE_COOKIES_PATH', '').strip()
+        if cookies_path is None:
+            cookies_path = os.getenv('YOUTUBE_COOKIES_PATH', '').strip()
         if cookies_path and Path(cookies_path).is_file():
             command.extend(['--cookies', cookies_path])
     command.append(url)
@@ -208,14 +209,14 @@ def build_info_command(url: str, no_po_token: bool = False,
 
 
 def fetch_video_info(url: str, no_po_token: bool = False,
-                     ignore_config: bool = False) -> dict:
+                     ignore_config: bool = False, *, cookies_path: str = None) -> dict:
     """只查询视频元数据，不创建输出目录或下载视频文件。"""
     require_video_url(url)
     url = url.strip()
 
     result = run_tool(
         build_info_command(url, no_po_token=no_po_token,
-                           ignore_config=ignore_config),
+                           ignore_config=ignore_config, cookies_path=cookies_path),
         capture_output=True,
         text=True,
     )
@@ -280,31 +281,33 @@ def build_download_command(url: str, output_template: str,
 
 
 def build_channel_list_command(url: str, limit: int,
-                               ignore_config: bool = False) -> list:
+                               ignore_config: bool = False, *, cookies_path: str = None) -> list:
     """构造只模拟、不下载频道/播放列表条目的 yt-dlp 命令。"""
     if classify_youtube_url(url) not in ('channel', 'playlist'):
         raise ValueError(f"--limit 仅支持 YouTube 频道或播放列表 URL: {sanitize_sensitive_text(url)}")
     if limit <= 0:
         raise ValueError("--limit 必须是正整数")
 
-    return _flat_command(url, ['--playlist-end', str(limit), '--dump-json'], ignore_config)
+    return _flat_command(url, ['--playlist-end', str(limit), '--dump-json'], ignore_config, cookies_path)
 
 
-def _flat_command(url: str, options: list, ignore_config: bool) -> list:
+def _flat_command(url: str, options: list, ignore_config: bool, cookies_path: str) -> list:
     command = [runtime_tool('YT_DLP', 'yt-dlp'), '--simulate', '--flat-playlist', *options, '--no-warnings']
     if os.getenv('YTD_NATIVE_RUNTIME') == '1':
         command.extend(['--no-js-runtimes', '--js-runtimes', _node_runtime()])
     _append_common_args(command, ignore_config=ignore_config)
     if os.getenv('PO_TOKEN_ENABLED', 'true').lower() != 'true':
         command.extend(['--extractor-args', 'youtube:fetch_pot=never'])
+    if cookies_path and is_youtube_url(url):
+        command.extend(['--cookies', cookies_path])
     return command + [url]
 
 
-def fetch_channel_info(url: str, ignore_config: bool = False) -> dict:
+def fetch_channel_info(url: str, ignore_config: bool = False, *, cookies_path: str = None) -> dict:
     """只取频道本身的资料；空范围避免展开视频或子栏目。"""
     if not is_youtube_url(url) or classify_youtube_url(url) != 'channel':
         raise ValueError('查询频道资料需要 YouTube 频道网址')
-    command = _flat_command(url, ['--playlist-items', '1:0', '--dump-single-json'], ignore_config)
+    command = _flat_command(url, ['--playlist-items', '1:0', '--dump-single-json'], ignore_config, cookies_path)
     result = run_tool(command, capture_output=True, text=True)
     if result.returncode != 0:
         raise RuntimeError(f'查询频道失败: {sanitize_sensitive_text(result.stderr.strip())}')
@@ -329,9 +332,9 @@ def fetch_channel_info(url: str, ignore_config: bool = False) -> dict:
     }
 
 
-def enumerate_videos(url: str, limit: int, ignore_config: bool = False) -> dict:
+def enumerate_videos(url: str, limit: int, ignore_config: bool = False, *, cookies_path: str = None) -> dict:
     """用 flat-playlist 枚举频道或播放列表中的视频条目。"""
-    command = build_channel_list_command(url, limit, ignore_config=ignore_config)
+    command = build_channel_list_command(url, limit, ignore_config=ignore_config, cookies_path=cookies_path)
     result = run_tool(command, capture_output=True, text=True)
     if result.returncode != 0:
         raise RuntimeError(f"枚举视频失败: {sanitize_sensitive_text(result.stderr.strip())}")
@@ -417,7 +420,7 @@ def upgrade_ytdlp() -> bool:
 def download_video(url: str, output_dir: str = None,
                    no_po_token: bool = False,
                    ignore_config: bool = False, *, auto_transcribe: bool = None,
-                   download_subtitles: bool = True, transcriber=None) -> dict:
+                   download_subtitles: bool = True, transcriber=None, cookies_path: str = None) -> dict:
     """未指定转写策略时保留原行为：仅 YouTube 缺字幕时尝试转写。"""
     require_video_url(url)
     url = url.strip()
@@ -454,7 +457,7 @@ def download_video(url: str, output_dir: str = None,
     info_result = run_tool(
         build_info_command(url, no_po_token=no_po_token,
                            ignore_config=ignore_config,
-                           use_po_token=use_po_token),
+                           use_po_token=use_po_token, cookies_path=cookies_path),
         capture_output=True,
         text=True,
     )
@@ -485,7 +488,8 @@ def download_video(url: str, output_dir: str = None,
         url_hash = hashlib.sha256(url.encode('utf-8')).hexdigest()[:16]
         filename = f'%(id)s-{url_hash}.%(ext)s'
     output_template = str(output_dir / filename)
-    cookies_path = os.getenv('YOUTUBE_COOKIES_PATH', '').strip()
+    if cookies_path is None:
+        cookies_path = os.getenv('YOUTUBE_COOKIES_PATH', '').strip()
     download_cmd = build_download_command(
         url, output_template, use_po_token=use_po_token,
         cookies_path=cookies_path, ignore_config=ignore_config,

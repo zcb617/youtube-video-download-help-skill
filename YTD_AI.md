@@ -86,6 +86,17 @@ ytd version --json
 - `--help` 和 `--version` 配合 `--json` 时，文字在 `data.text`。`--version` 只显示简短版本号，不联网。
 - `version` 返回 `name`、`version`、`revision`、`api_version`、`platform`、`arch`、`distribution`、`commit`。打包版还有 `filename`，DEB 另有 `deb_version`。`distribution` 为 `deb`、`tar.gz` 或 `source`；`commit` 可能为空。产品版本和接口版本不是同一件事。
 
+### YouTube 登录凭证（Cookies）
+
+`info`、`channel`、`list`、`download`（含 `--transcript-only`）支持临时指定文件，例如 `ytd download "$URL" --cookies ./cookies.txt`。长期使用可在 `~/.config/ytd/config.ini`（如设置了绝对路径 `XDG_CONFIG_HOME`，则为其下的 `ytd/config.ini`）中保留原配置并添加：
+
+```ini
+[youtube]
+cookies = cookies.txt
+```
+
+优先级：`--cookies FILE` > 上述配置 > 环境变量 `YOUTUBE_COOKIES_PATH` > 不使用。支持绝对路径和 `~`；配置中的相对路径以配置文件所在目录为准，命令行和环境变量中的相对路径以当前工作目录为准。指定文件不存在或不可读时直接报错。只填写路径，不要分享文件内容。
+
 ### 3.2 `info`：只查单个视频
 
 ```bash

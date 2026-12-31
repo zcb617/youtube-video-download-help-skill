@@ -2,6 +2,10 @@
 
 记录面向用户和第三方调用者的改动。版本号和打包方式见 [版本规则](VERSIONING.md)。更早的脚本修复记录见 [FIXES_AND_IMPROVEMENTS.md](FIXES_AND_IMPROVEMENTS.md)。
 
+## 0.2.5
+
+- YouTube 查询、下载和逐字稿支持 `--cookies FILE` 和 `config.ini` 的 `[youtube] cookies`。命令行优先于配置文件和环境变量，指定文件不可用时直接报错。
+
 ## 0.2.4
 
 - 逐字稿、下载时自动转写和本地转写支持在 `config.ini` 的 `[whisper]` 段配置设备（`device`）和最低空闲显存（`min_memory`，单位 MB）。两项分别按命令行参数 > 配置文件 > 环境变量 > 默认值取值。

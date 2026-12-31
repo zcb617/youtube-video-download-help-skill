@@ -228,6 +228,17 @@ ytd transcribe input.mp4 --model base -o input.vtt
 - 剪辑和字幕提取均接受秒数或 `HH:MM:SS`，支持小数秒。提取时按片段起点重新计时。合并按顺序配对，条数不等时截断至较短一侧并发出警告。请使用新的输出文件名，已有目标文件可能被覆盖。
 - 任何命令都可加 `--json`。标准输出只有一个对象：成功为 `{"ok":true,"data":{...}}`，失败为 `{"ok":false,"error":{"code":"...","message":"..."}}`。日志在标准错误，调用方不要合并两路输出。退出码：`0` 成功、`1` 执行失败、`2` 参数错误、`3` 缺少依赖、`130` 逐字稿已取消。`doctor` 成功表示检查完成，按 `data.features` 判断具体功能，`setup` 的自动安装计划见 `data.plan`。
 
+### YouTube 登录凭证（Cookies）
+
+`info`、`channel`、`list`、`download`（含 `--transcript-only`）支持临时指定文件，例如 `ytd download "$URL" --cookies ./cookies.txt`。长期使用可在 `~/.config/ytd/config.ini`（如设置了绝对路径 `XDG_CONFIG_HOME`，则为其下的 `ytd/config.ini`）中保留原配置并添加：
+
+```ini
+[youtube]
+cookies = cookies.txt
+```
+
+优先级：`--cookies FILE` > 上述配置 > 环境变量 `YOUTUBE_COOKIES_PATH` > 不使用。支持绝对路径和 `~`；配置中的相对路径以配置文件所在目录为准，命令行和环境变量中的相对路径以当前工作目录为准。指定文件不存在或不可读时直接报错。只填写路径，不要分享文件内容。
+
 ### 字幕分析、翻译准备与文案模板
 
 以下命令只处理本地文件，不会调用翻译或写作服务。

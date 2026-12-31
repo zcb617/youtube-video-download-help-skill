@@ -10,7 +10,6 @@
 import os
 import sys
 import argparse
-import configparser
 import csv
 import subprocess
 import json
@@ -18,10 +17,10 @@ from pathlib import Path
 from typing import Optional, Tuple, List
 
 if __package__:
-    from .utils import AUTO_GPU, non_negative_int
+    from .utils import AUTO_GPU, non_negative_int, user_config
     from .whisper_cache import MODEL_SIZES, MODEL_SOURCES, prepare_model
 else:
-    from utils import AUTO_GPU, non_negative_int
+    from utils import AUTO_GPU, non_negative_int, user_config
     from whisper_cache import MODEL_SIZES, MODEL_SOURCES, prepare_model
 
 # 尝试加载 python-dotenv - 从 skill 目录的 .env 文件加载
@@ -83,17 +82,7 @@ def resolve_device(cpu=False, gpu=None, min_memory=None):
     """只在实际转写时读取用户配置；设备和显存门槛分别覆盖。"""
     if cpu:
         return 'cpu', -1, None
-    windows = os.name == 'nt'
-    root = Path(os.getenv('APPDATA' if windows else 'XDG_CONFIG_HOME', ''))
-    if not root.is_absolute():
-        root = Path.home() / ('AppData/Roaming' if windows else '.config')
-    path = root / 'ytd/config.ini'
-    config = configparser.ConfigParser(interpolation=None, strict=False, delimiters=('=',),
-                                       default_section='__ytd_no_defaults__')
-    try:
-        config.read(path, encoding='utf-8-sig')
-    except configparser.Error as exc:
-        raise ValueError(f'无法解析配置文件：{path}') from exc
+    path, config = user_config()
     strict_gpu = gpu is not None
     if gpu == AUTO_GPU:
         gpu = None

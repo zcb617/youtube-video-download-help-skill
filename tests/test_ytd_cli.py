@@ -33,6 +33,7 @@ class CommandTests(unittest.TestCase):
         (self.bin / 'python3').symlink_to(sys.executable)
         self.env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}",
                         PYTHONPATH=str(self.cwd), PYTHON_DOTENV_DISABLED='1',
+                        XDG_CONFIG_HOME=str(self.cwd / 'config'), YOUTUBE_COOKIES_PATH='',
                         HF_HUB_CACHE=str(self.cwd / 'hf'), MODELSCOPE_CACHE=str(self.cwd / 'ms'),
                         PO_TOKEN_ENABLED='false', YT_DLP_PROXY='', FFMPEG_PATH='', AUTO_TRANSCRIBE='false')
 
@@ -136,6 +137,34 @@ else:
     print('__YT_DLP_VIDEO_PATH__' + json.dumps(str(path)))
 ''')
 
+    def test_youtube_cookie_priority_and_scope(self):
+        self.env.update(YOUTUBE_COOKIES_PATH='env.txt')
+        config = self.cwd / 'config/ytd/config.ini'
+        config.parent.mkdir(parents=True)
+        for path in [self.cwd / 'env.txt', config.parent / 'conf.txt', self.cwd / 'cli file.txt']:
+            path.touch()
+        self.executable('yt-dlp', '''import json, sys
+from pathlib import Path
+args = sys.argv
+Path('cookie-path').write_text(args[args.index('--cookies')+1] if '--cookies' in args else '')
+print(json.dumps({'id': 'Ckt1cj0xjRM', 'title': '样片', 'channel_id': 'UC' + 'a'*22, 'channel': '样片'}))
+''')
+        log = self.cwd / 'cookie-path'
+        self.invoke('info', VIDEO)
+        self.assertEqual(log.read_text(), str(self.cwd / 'env.txt'))
+        config.write_text('[youtube]\ncookies = conf.txt\n')
+        for cmd in ('channel', 'list'):
+            self.invoke(cmd, CHANNEL)
+            self.assertEqual(log.read_text(), str(config.parent / 'conf.txt'))
+        self.invoke('info', 'https://example.org/video')
+        self.assertEqual(log.read_text(), '')
+        self.invoke('info', VIDEO, '--cookies', 'missing', '--json', status=2)
+        self.assertEqual(log.read_text(), '')
+        self.fake_downloader()
+        self.invoke('download', VIDEO, '--cookies', 'cli file.txt')
+        args = json.loads((self.cwd / 'download-args.json').read_text())
+        self.assertEqual(args[args.index('--cookies') + 1], str(self.cwd / 'cli file.txt'))
+
     def test_channel_metadata_without_video_entries(self):
         self.executable('yt-dlp', '''import json, sys
 args = sys.argv
@@ -175,6 +204,7 @@ print(json.dumps({'channel_id': 'UC' + 'a' * 22, 'channel': '示例频道', 'des
 from pathlib import Path
 args = sys.argv[1:]
 assert '--ignore-config' in args
+assert Path(args[args.index('--cookies')+1]).read_text() == 'test-cookie'
 if '--dump-single-json' in args:
     assert '--simulate' in args and '--no-playlist' in args and '--no-check-formats' in args
     assert args[-1] == 'https://www.youtube.com/watch?v=Ckt1cj0xjRM'
@@ -192,7 +222,8 @@ else:
     path.write_text('WEBVTT\\n\\n00:00:00.100 --> 00:00:02.000\\n'
                     + '原创测试内容。' * 2000 + '结尾。\\n', encoding='utf-8')
 ''')
-        args = ('download', VIDEO, '--transcript-only', '--no-po-token', '-o', '录 文')
+        (self.cwd / 'cookie.txt').write_text('test-cookie')
+        args = ('download', VIDEO, '--transcript-only', '--no-po-token', '-o', '录 文', '--cookies', 'cookie.txt')
         result = self.invoke(*args, '--json')
         self.assertEqual(result['text'], '原创测试内容。' * 2000 + '结尾。')
         self.assertEqual((result['source'], result['language'], result['channelId']), ('manual', 'zh', 'UC' + 'x' * 22))
@@ -202,7 +233,7 @@ else:
         self.assertEqual(json.loads(structured.read_text(encoding='utf-8')), result)
         self.assertEqual(set(txt.parent.iterdir()), {txt, structured})
         self.assertIn('已有', self.invoke(*args, '--json', status=1))
-        display = self.invoke('download', VIDEO, '--transcript-only', '-o', 'plain')
+        display = self.invoke('download', VIDEO, '--transcript-only', '-o', 'plain', '--cookies', 'cookie.txt')
         self.assertIn('字幕样片', display)
         self.assertIn('结尾。', display)
 
