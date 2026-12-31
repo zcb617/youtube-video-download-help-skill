@@ -348,8 +348,10 @@ print(json.dumps({'channel_id': 'UC' + 'a' * 22, 'channel': '示例频道', 'des
 from pathlib import Path
 args = sys.argv[1:]
 assert '--ignore-config' in args
-assert Path(args[args.index('--cookies')+1]).read_text() == 'test-cookie'
+cookies = Path(args[args.index('--cookies') + 1])
 if '--dump-single-json' in args:
+    assert cookies.read_text() in ('test-cookie', 'updated-cookie')
+    cookies.write_text('metadata-cookie')
     assert '--simulate' in args and '--no-playlist' in args and '--no-check-formats' in args
     assert args[-1] == 'https://www.youtube.com/watch?v=Ckt1cj0xjRM'
     print(json.dumps({'id': 'Ckt1cj0xjRM', 'channel_id': 'UC' + 'x' * 22,
@@ -360,6 +362,8 @@ if '--dump-single-json' in args:
                      'automatic_captions': {}}))
 else:
     assert '--skip-download' in args and '--write-subs' in args
+    assert cookies.read_text() == 'metadata-cookie'
+    cookies.write_text('updated-cookie')
     payload = json.load(sys.stdin)
     assert 'formats' not in payload and 'webpage_url' not in payload
     path = Path(args[args.index('-o') + 1].replace('.%(ext)s', '.original.vtt'))
@@ -369,6 +373,7 @@ else:
         (self.cwd / 'cookie.txt').write_text('test-cookie')
         args = ('download', VIDEO, '--transcript-only', '--no-po-token', '-o', '录 文', '--cookies', 'cookie.txt')
         result = self.invoke(*args, '--json')
+        self.assertEqual((self.cwd / 'cookie.txt').read_text(), 'updated-cookie')
         self.assertEqual(result['text'], '原创测试内容。' * 2000 + '结尾。')
         self.assertEqual((result['source'], result['language'], result['channelId']), ('manual', 'zh', 'UC' + 'x' * 22))
         self.assertEqual(result['segments'][0]['startMs'], 100)

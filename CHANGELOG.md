@@ -2,6 +2,10 @@
 
 记录面向用户和第三方调用者的改动。版本号和打包方式见 [版本规则](VERSIONING.md)。更早的脚本修复记录见 [FIXES_AND_IMPROVEMENTS.md](FIXES_AND_IMPROVEMENTS.md)。
 
+## 0.3.1
+
+- 修复已知BUG
+
 ## 0.3.0
 
 - `info`、`download` 支持 B 站 BV、av、分 P 视频和 b23.tv 短链接。B 站登录凭证可通过 `--cookies` 或配置文件的 `[bilibili]` 单独指定。

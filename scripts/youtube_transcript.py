@@ -137,10 +137,6 @@ def metadata(build_info_command, url, directory):
     command.remove('--no-warnings')  # 缺失字幕的访问告警必须保留给本入口判断。
     command[-1:-1] = ['--no-cache-dir', '--no-check-formats', '--ignore-no-formats-error',
                      '--socket-timeout', '20']
-    if '--cookies' in command:
-        index = command.index('--cookies') + 1
-        shutil.copyfile(command[index], directory / 'cookies.txt')
-        command[index] = 'cookies.txt'
     status, body, diagnostics = run(command, directory, 'metadata', 120)
     if 'live event will begin' in diagnostics.lower() or 'premieres in' in diagnostics.lower():
         raise TranscriptError('not_published', '该视频尚未发布。')
