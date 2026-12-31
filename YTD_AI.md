@@ -10,7 +10,7 @@
 |---|---|---|
 | 看标题、时长、发布时间、播放量或封面地址 | `ytd info` | `data.title`、`data.duration` 等，不下载视频 |
 | 查询博主资料和头像 | `ytd channel` | `data.avatarUrl` 是频道头像，不是视频封面 |
-| 列出 YouTube 频道或播放列表的前 N 条 | `ytd list` | `data.entries`，不下载视频 |
+| 列出 YouTube 频道/播放列表或 B 站投稿/合集/系列的前 N 条 | `ytd list` | `data.entries`，不下载视频 |
 | 下载指定的多条视频 | 先 `list`，再对选中的每条 `url` 调用 `download` | 分别记录每条成功或失败，不把频道地址交给 `download` |
 | 只要视频，不要字幕 | `ytd download --no-subtitles` | `data.video_path` |
 | 已有 X 媒体直链，明确要求按工作台的大小和来源限制下载 | `ytd download-x` | `data.video_path`、`data.file_size`；普通 X 帖子仍用 `download` |
@@ -86,46 +86,55 @@ ytd version --json
 - `--help` 和 `--version` 配合 `--json` 时，文字在 `data.text`。`--version` 只显示简短版本号，不联网。
 - `version` 返回 `name`、`version`、`revision`、`api_version`、`platform`、`arch`、`distribution`、`commit`。打包版还有 `filename`，DEB 另有 `deb_version`。`distribution` 为 `deb`、`tar.gz` 或 `source`；`commit` 可能为空。产品版本和接口版本不是同一件事。
 
-### YouTube 登录凭证（Cookies）
+### YouTube 和 B 站登录凭证（Cookies）
 
-`info`、`channel`、`list`、`download`（含 `--transcript-only`）支持临时指定文件，例如 `ytd download "$URL" --cookies ./cookies.txt`。长期使用可在 `~/.config/ytd/config.ini`（如设置了绝对路径 `XDG_CONFIG_HOME`，则为其下的 `ytd/config.ini`）中保留原配置并添加：
+`info`、`channel`、`list`、`download` 可传 `--cookies FILE`（浏览器导出的 Netscape 文本文件）。YouTube 的 `--transcript-only` 也可使用。长期使用可在 `~/.config/ytd/config.ini`（如设置了绝对路径 `XDG_CONFIG_HOME`，则为其下的 `ytd/config.ini`）中保留原配置并添加：
 
 ```ini
 [youtube]
-cookies = cookies.txt
+cookies = youtube.txt
+
+[bilibili]
+cookies = bilibili.txt
 ```
 
-优先级：`--cookies FILE` > 上述配置 > 环境变量 `YOUTUBE_COOKIES_PATH` > 不使用。支持绝对路径和 `~`；配置中的相对路径以配置文件所在目录为准，命令行和环境变量中的相对路径以当前工作目录为准。指定文件不存在或不可读时直接报错。只填写路径，不要分享文件内容。
+优先级：`--cookies FILE` > 当前平台的配置 > 当前平台的环境变量（`YOUTUBE_COOKIES_PATH` 或 `BILIBILI_COOKIES_PATH`）> 匿名访问。支持绝对路径和 `~`；配置中的相对路径以配置文件所在目录为准，命令行和环境变量中的相对路径以当前工作目录为准。指定文件不存在或不可读时直接报错，不回退。凭证不跨平台使用，其他网站不接收这两套凭证。不要在对话或日志中分享文件内容。
 
 ### 3.2 `info`：只查单个视频
 
 ```bash
 ytd info "$URL" --json
 ytd info "$URL" --no-po-token --json
+ytd info 'https://b23.tv/BV1xx411c7mD' --json
 ```
 
 - 必填 `URL`：下载工具 yt-dlp 支持的单视频 HTTP/HTTPS 页面或媒体直链。`info` 和 `download` 均不接受频道或播放列表作为单视频。
+- B 站普通稿件支持 `/video/BV…`、`/video/av…`。每次处理一个分 P；不指定 `p` 时取第 1 P，指定 `?p=N` 时按该 P 返回标题和时长，无效或越界的 `p` 返回参数错误。`webpage_url` 保留实际的 `?p=N`。`b23.tv` 短链仅在无登录凭证的情况下跳转至受支持的 B 站 HTTPS 网址，再按最终资源类型选择命令；解析失败时请粘贴完整网址。
 - `--no-po-token`：跳过可选的 YouTube 验证服务，仅 `info`、`download` 支持。默认在服务启用且可用时使用。
 - `data` 字段：`id`、`title`、`duration`（秒）、`upload_date`、`timestamp`、`view_count`、`like_count`、`comment_count`、`channel`、`channel_id`、`channel_url`、`uploader`、`uploader_id`、`thumbnail`、`thumbnails`、`language`、`webpage_url`、`live_status`。平台未提供的值可为 `null`，不能当作 0。此命令不返回逐字稿。
 
-### 3.2.1 `channel`：查询 YouTube 频道资料
+### 3.2.1 `channel`：查询 YouTube 频道或 B 站 UP 主资料
 
 ```bash
 ytd channel "https://www.youtube.com/@YouTube" --json
+ytd channel 'https://space.bilibili.com/3985676' --json
 ```
 
-- 只接受频道网址（如 `/@名称`、`/channel/频道ID`，也可带 `/videos` 或 `/shorts`）。不列出视频，不下载图片。
-- `data`：`channelId`、`channelName`、`channelUrl`、`avatarUrl`（头像）、`bannerUrl`（横幅）、`description`、`subscriberCount`（订阅人数）。未提供的图片或订阅数为 `null`，不要用视频封面替代头像或将未知订阅数记作 0。
+- 接受 YouTube 频道网址（如 `/@名称`、`/channel/频道ID`，也可带 `/videos` 或 `/shorts`），或 B 站 UP 主空间/投稿页（`space.bilibili.com/用户编号`，可带 `/video` 或 `/upload/video`）。不列出视频，不下载图片；无法确认 UP 主身份时返回执行失败。
+- `data`：`channelId`、`channelName`、`channelUrl`、`avatarUrl`（头像）、`bannerUrl`（横幅）、`description`、`subscriberCount`（YouTube 订阅人数 / B 站粉丝数）。未提供的图片或人数为 `null`，不要用视频封面替代头像或将未知人数记作 0。
 - 原 Python 入口：`python3 scripts/download_video.py "https://www.youtube.com/@YouTube" --channel-info --ignore-config`，直接输出上述 `data` 对象。
 
 ### 3.3 `list`：枚举频道或播放列表
 
 ```bash
 ytd list "https://www.youtube.com/@YouTube/videos" --limit 5 --json
+ytd list 'https://space.bilibili.com/3985676/video' --limit 5 --json
+ytd list 'https://space.bilibili.com/2142762/lists/3662502?type=season' --limit 5 --json
+ytd list 'https://space.bilibili.com/1958703906/lists/547718?type=series' --limit 5 --json
 ```
 
-- 必填 `URL`：仅 YouTube 频道或播放列表。`--limit N` 必须为正整数，默认 `10`。
-- `data`：`url`、`count`、`entries`。每条含 `id`、`url`、`title`、`duration`、`thumbnails`。`count` 是本次返回条数，不是频道总量；需要更多详情时对有效的 `entries[i].url` 调 `info`。
+- 必填 `URL`：YouTube 频道/播放列表，或 B 站 UP 主空间/投稿页、合集、系列。B 站旧式 `/频道用户编号/channel/collectiondetail?sid=…`、`/频道用户编号/channel/seriesdetail?sid=…` 也支持（域名为 `space.bilibili.com`）。`--limit N` 必须为正整数，默认 `10`。
+- `data`：`url`、`count`、`entries`。每条含 `id`、`url`、`title`、`duration`、`thumbnails`。`count` 是本次返回条数，不是频道总量。B 站按平台顺序返回，不展开投稿页中的隐藏式合集；平铺列表未提供的字段保持 `null`。可将 `entries[i].url` 直接交给 `info` 或单视频 `download`。访问失败不是空列表。
 
 ### 3.4 `download`：下载单个视频
 
@@ -137,11 +146,11 @@ ytd download "$URL" -o ./downloads --auto-transcribe --model medium --source mod
 ytd download "$URL" --transcript-only -o ./notes --json
 ```
 
-必填 `URL`。`-o DIR` / `--output DIR` 指定保存目录，默认当前目录。可加 `--no-po-token`。画面高度默认上限为 1080，优先选择可用的 MP4 视频和 M4A 音频，实际格式以返回文件为准。
+必填 `URL`。`-o DIR` / `--output DIR` 指定保存目录，默认当前目录。`--no-po-token` 只对 YouTube 生效。画面高度默认上限为 1080，优先选择当前账号可访问的 MP4 视频和 M4A 音频，不保证指定清晰度。B 站以 `<实际BV号>_p<N>` 作为文件名主体，分 P 之间不共用字幕或视频。下载和列表沿用 yt-dlp 代理设置；B 站短链解析和 UP 主公开资料的辅助请求仅支持 HTTP(S) 代理。
 
 | 字幕策略（互斥） | 行为 |
 |---|---|
-| 不指定 | 默认尝试获取 YouTube 已有中英文 VTT（含平台自动字幕），不做本地转写；其他网站默认只下载视频。可受 `AUTO_TRANSCRIBE` 影响 |
+| 不指定 | 默认尝试获取 YouTube、B 站已有的中英文字幕（含平台自动字幕），统一返回 VTT，不做本地转写；其他网站默认只下载视频。可受 `AUTO_TRANSCRIBE` 影响 |
 | `--no-subtitles` | 只下载视频，不获取、不生成、不返回已有字幕 |
 | `--no-transcribe`，别名 `--no-auto-transcribe` | 尝试获取平台字幕，不因缺少字幕而识别语音 |
 | `--auto-transcribe` | 没有取得字幕时才转写；允许按需下载缺失的模型，不自动安装缺失的转写软件 |
@@ -151,7 +160,8 @@ ytd download "$URL" --transcript-only -o ./notes --json
 - 普通视频下载只有启用自动转写后才能使用 `-m` / `--model`、`--model-path`、`-l` / `--language`、`--cpu`、`-g` / `--gpu`、`--min-memory`、`--local-only`、`--source`。`--source` 不能与 `--local-only` 或 `--model-path` 同用。取得已有字幕时不做转写，不探测显卡。
 - `--local-only` 只禁止下载**模型**，不禁止联网下载视频。`--language` 指定语音识别语言，不是选择平台字幕语言，也不会翻译。
 - `data`：`video_path`、`subtitle_path`、`title`、`duration`（秒）、`file_size`（字节）、`video_id`。`video_path` 为视频绝对路径；`subtitle_path` 是首选字幕绝对路径或 `null`，不是字幕数组。可能有多份字幕，优先返回中文，其次英文。要英译中时先核实原文语言。
-- `subtitle_path=null` 不代表视频下载失败。若转写阶段报错，视频也可能已经保存，先检查错误提示及输出目录，避免重复下载。
+- B 站字幕按中文、英文顺序尝试，同语言优先人工字幕。弹幕不是字幕；SRT 转 VTT 时保留正文、换行和时间，返回的路径可直接用于 `subtitle analyze`、`subtitle extract`。无字幕、字幕需要登录或转换失败时仍保留视频；按字幕策略决定是否转写。
+- `subtitle_path=null` 不代表视频下载失败。若转写阶段报错，先检查提示中的已保存视频路径，避免重复下载。
 
 #### `--transcript-only`：只取原语言逐字稿
 
@@ -360,7 +370,7 @@ ytd subtitle burn clip.mp4 bilingual.srt -o final.mp4 --json
 | `WHISPER_FORCE_CPU`、`WHISPER_MIN_MEMORY` | 命令行和配置文件都未选择设备时可强制 CPU；显卡空闲显存门槛，默认 4096 MB，可用 `--min-memory` 单次覆盖 |
 | `HF_HOME`、`HF_HUB_CACHE`、`MODELSCOPE_CACHE` | 共享语音模型缓存位置 |
 | `YT_DLP_PROXY`、`YT_DLP_RATE_LIMIT` | 下载工具的网络代理、下载限速 |
-| `YOUTUBE_COOKIES_PATH` | 已授权的 YouTube 登录凭据文件路径，不在对话中输出文件内容 |
+| `YOUTUBE_COOKIES_PATH`、`BILIBILI_COOKIES_PATH` | 各平台已授权的登录凭据文件路径，不跨平台使用，不在对话中输出文件内容 |
 | `PO_TOKEN_ENABLED`、`PO_TOKEN_PROVIDER_URL` | 可选 YouTube 验证服务，默认启用探测，默认地址 `http://127.0.0.1:4416` |
 | `XDG_CONFIG_HOME`、`XDG_DATA_HOME`、`XDG_CACHE_HOME` | Linux 用户配置、运行组件及缓存根目录；默认 `~/.config`、`~/.local/share`、`~/.cache`，各自下设 `ytd/` |
 

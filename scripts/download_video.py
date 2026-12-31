@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""查询和下载视频；YouTube 视频保留字幕处理流程。"""
+"""查询和下载视频，保留 YouTube 与 B 站的字幕处理流程。"""
 
 import argparse
 import hashlib
@@ -10,6 +10,7 @@ import subprocess
 import sys
 from datetime import date, datetime
 from pathlib import Path
+from tempfile import TemporaryDirectory
 from urllib.parse import urlsplit
 
 from dotenv import load_dotenv
@@ -21,8 +22,10 @@ env_path = skill_dir / '.env'
 if sys.argv[1:] != ['--x-workspace'] and os.getenv('PYTHON_DOTENV_DISABLED') != '1':
     load_dotenv(dotenv_path=env_path)
 
+import bilibili
 from utils import (
     DependencyError,
+    platform_cookies,
     runtime_python_flags, transcription_device_args,
     runtime_tool,
     run_tool,
@@ -86,9 +89,24 @@ def is_youtube_url(url: str) -> bool:
                for domain in ('youtube.com', 'youtu.be', 'youtube-nocookie.com'))
 
 
+def configured_proxy():
+    proxy = os.getenv('YT_DLP_PROXY', '').strip()
+    return validate_proxy(proxy) if proxy else ''
+
+
+def resolve_bilibili(url):
+    resource = bilibili.parse_url(url)
+    if resource and resource.kind == 'short':
+        return bilibili.resolve_short(resource, proxy=configured_proxy())
+    return resource
+
+
 def require_video_url(url: str) -> None:
     if not is_web_url(url):
         raise ValueError(f"需要有效的视频网址: {sanitize_sensitive_text(url)}")
+    resource = bilibili.parse_url(url)
+    if resource:
+        bilibili.require_kind(resource, 'video')
     if is_youtube_url(url) and classify_youtube_url(url) in ('channel', 'playlist'):
         raise ValueError('需要单个视频网址；YouTube 频道或播放列表请使用 --limit')
 
@@ -150,9 +168,8 @@ def _append_common_args(command: list, ignore_config: bool = False) -> list:
     if ignore_config:
         # ytd doctor, not a business command, owns the version-age reminder.
         command.extend(['--ignore-config', '--no-update'])
-    proxy = os.getenv('YT_DLP_PROXY', '').strip()
-    if proxy:
-        command.extend(['--proxy', validate_proxy(proxy)])
+    if proxy := configured_proxy():
+        command.extend(['--proxy', proxy])
     return command
 
 
@@ -178,12 +195,76 @@ def _node_runtime():
     return f'node:{node}' if os.path.isabs(node) else node
 
 
+def _bilibili_args(command, extractor, cookies_path):
+    # 不继承本机 yt-dlp 凭证；只允许本次资源对应的解析器。
+    _append_common_args(command, ignore_config=True)
+    command.extend(['--use-extractors', extractor])
+    if cookies_path:
+        command.extend(['--cookies', cookies_path])
+    return command
+
+
+def _bilibili_command(url, options, extractor, cookies_path):
+    command = [runtime_tool('YT_DLP', 'yt-dlp'), *options]
+    return _bilibili_args(command, extractor, cookies_path) + [url]
+
+
+def _bilibili_json(command, operation):
+    result = run_tool(command, capture_output=True, text=True, encoding='utf-8', errors='replace')
+    if result.returncode:
+        reason = bilibili.error_reason(result.stderr) or '平台或下载工具未返回所请求的数据'
+        raise RuntimeError(f'{operation}失败：{reason}')
+    try:
+        return json.loads(result.stdout)
+    except json.JSONDecodeError:
+        raise RuntimeError(f'{operation}失败：yt-dlp 未返回有效 JSON') from None
+
+
+def _bilibili_video_info(resource, cookies_path):
+    if resource.part > 1:
+        # 不依赖 yt-dlp 对越界 p 的处理：某些客户端仍可能拿到默认 P 的播放数据。
+        # 仅用平铺模式查看第 N 个分 P 的网址，不解析或下载整套，也不解析该 P 的媒体。
+        probe = _bilibili_json(_bilibili_command(
+            resource.archive_url, ['--simulate', '--yes-playlist', '--flat-playlist',
+                                   '--playlist-items', str(resource.part), '--ignore-no-formats-error',
+                                   '--dump-single-json', '--no-warnings'], 'BiliBili', cookies_path),
+            '校验 B 站分 P')
+        if not isinstance(probe, dict):
+            raise RuntimeError('B 站未返回可校验的分 P 数据')
+        if probe.get('_type') != 'playlist' or probe.get('entries') == []:
+            raise ValueError(f'B 站分 P p={resource.part} 超出范围或不存在')
+        parts = probe.get('entries')
+        target = None
+        if isinstance(parts, list) and len(parts) == 1 and isinstance(parts[0], dict):
+            target = bilibili.reported_resource(parts[0].get('url'))
+        if (target is None or target.kind != 'video' or target.part != resource.part
+                or target.key != probe.get('id') or (resource.key.startswith('BV') and resource.key != target.key)):
+            raise RuntimeError('yt-dlp 未返回指定的 B 站分 P，拒绝继续')
+        # av 和 BV 入口都用底层实际解析的 BV 号；防止分 P 校验和下载串到不同稿件。
+        resource = target
+    raw = _bilibili_json(build_info_command(resource.url, cookies_path=cookies_path), '获取 B 站视频信息')
+    require_single_video_info(raw)
+    archive = bilibili.video_identity(raw, resource)
+    info = {field: raw.get(field) for field in VIDEO_INFO_FIELDS}
+    info['webpage_url'] = f'https://www.bilibili.com/video/{archive}?p={resource.part}'
+    info['thumbnail'] = bilibili.image_url(info['thumbnail'])
+    info['thumbnails'] = bilibili.thumbnails(info['thumbnails'])
+    uid = info['uploader_id']
+    info['channel_url'] = f'https://space.bilibili.com/{uid}' if isinstance(uid, str) and uid.isascii() and uid.isdecimal() else None
+    return info
+
+
 def build_info_command(url: str, no_po_token: bool = False,
                        ignore_config: bool = False,
                        use_po_token: bool = None, *, cookies_path: str = None) -> list:
     """构造单视频元数据查询命令。"""
     command = [runtime_tool('YT_DLP', 'yt-dlp'), '--simulate', '--no-playlist', '--dump-single-json',
                '--no-warnings']
+    resource = bilibili.parse_url(url)
+    if resource:
+        bilibili.require_kind(resource, 'video')
+        cookies_path = platform_cookies('bilibili') if cookies_path is None else cookies_path
+        return _bilibili_args(command, 'BiliBili', cookies_path) + [resource.url]
     youtube = is_youtube_url(url)
     if youtube:
         command.extend(['--no-js-runtimes', '--js-runtimes', _node_runtime()])
@@ -211,6 +292,10 @@ def build_info_command(url: str, no_po_token: bool = False,
 def fetch_video_info(url: str, no_po_token: bool = False,
                      ignore_config: bool = False, *, cookies_path: str = None) -> dict:
     """只查询视频元数据，不创建输出目录或下载视频文件。"""
+    if resource := resolve_bilibili(url):
+        bilibili.require_kind(resource, 'video')
+        cookies = platform_cookies('bilibili') if cookies_path is None else cookies_path
+        return _bilibili_video_info(resource, cookies)
     require_video_url(url)
     url = url.strip()
 
@@ -235,10 +320,12 @@ def build_download_command(url: str, output_template: str,
                            use_po_token: bool = False,
                            cookies_path: str = '',
                            ignore_config: bool = False, *, download_subtitles: bool = True,
-                           po_token_url: str = '', disable_po_token: bool = False) -> list:
+                           po_token_url: str = '', disable_po_token: bool = False,
+                           expected_bilibili_id: str = None) -> list:
     """构造下载命令，便于复用和单测验证配置注入。"""
     max_height = get_max_video_height()
     youtube = is_youtube_url(url)
+    resource = bilibili.parse_url(url)
     command = [runtime_tool('YT_DLP', 'yt-dlp'), '--no-playlist']
     if youtube:
         command.extend(['--no-js-runtimes', '--js-runtimes', _node_runtime()])
@@ -249,7 +336,14 @@ def build_download_command(url: str, output_template: str,
             command.extend(['--ffmpeg-location', str(ffmpeg)])
         # yt-dlp accepts one location, not a separate path for each tool.
         # When installed in different directories its internal lookup uses PATH.
-    _append_common_args(command, ignore_config=ignore_config)
+    if resource:
+        bilibili.require_kind(resource, 'video')
+        _bilibili_args(command, 'BiliBili', cookies_path)
+        if expected_bilibili_id:
+            command.extend(['--match-filters', f'id={expected_bilibili_id}'])
+        url = resource.url
+    else:
+        _append_common_args(command, ignore_config=ignore_config)
     if youtube:
         _append_po_token_args(command, use_po_token, po_token_url, disable=disable_po_token)
 
@@ -283,11 +377,17 @@ def build_download_command(url: str, output_template: str,
 def build_channel_list_command(url: str, limit: int,
                                ignore_config: bool = False, *, cookies_path: str = None) -> list:
     """构造只模拟、不下载频道/播放列表条目的 yt-dlp 命令。"""
-    if classify_youtube_url(url) not in ('channel', 'playlist'):
-        raise ValueError(f"--limit 仅支持 YouTube 频道或播放列表 URL: {sanitize_sensitive_text(url)}")
     if limit <= 0:
         raise ValueError("--limit 必须是正整数")
-
+    if resource := bilibili.parse_url(url):
+        bilibili.require_kind(resource, 'space', 'collection', 'series')
+        extractor = {'space': 'BilibiliSpaceVideo', 'collection': 'BilibiliCollectionList',
+                     'series': 'BilibiliSeriesList'}[resource.kind]
+        cookies = platform_cookies('bilibili') if cookies_path is None else cookies_path
+        return _bilibili_command(resource.url, ['--simulate', '--flat-playlist', '--playlist-end', str(limit),
+                                               '--dump-single-json', '--no-warnings'], extractor, cookies)
+    if not is_youtube_url(url) or classify_youtube_url(url) not in ('channel', 'playlist'):
+        raise ValueError('list 需要 YouTube 频道、播放列表或 B 站 UP 主空间、合集、系列网址')
     return _flat_command(url, ['--playlist-end', str(limit), '--dump-json'], ignore_config, cookies_path)
 
 
@@ -305,8 +405,12 @@ def _flat_command(url: str, options: list, ignore_config: bool, cookies_path: st
 
 def fetch_channel_info(url: str, ignore_config: bool = False, *, cookies_path: str = None) -> dict:
     """只取频道本身的资料；空范围避免展开视频或子栏目。"""
+    if resource := resolve_bilibili(url):
+        bilibili.require_kind(resource, 'space')
+        cookies = platform_cookies('bilibili') if cookies_path is None else cookies_path
+        return bilibili.fetch_profile(resource, cookies, proxy=configured_proxy())
     if not is_youtube_url(url) or classify_youtube_url(url) != 'channel':
-        raise ValueError('查询频道资料需要 YouTube 频道网址')
+        raise ValueError('查询频道资料需要 YouTube 频道或 B 站 UP 主空间网址')
     command = _flat_command(url, ['--playlist-items', '1:0', '--dump-single-json'], ignore_config, cookies_path)
     result = run_tool(command, capture_output=True, text=True)
     if result.returncode != 0:
@@ -334,6 +438,11 @@ def fetch_channel_info(url: str, ignore_config: bool = False, *, cookies_path: s
 
 def enumerate_videos(url: str, limit: int, ignore_config: bool = False, *, cookies_path: str = None) -> dict:
     """用 flat-playlist 枚举频道或播放列表中的视频条目。"""
+    if resource := resolve_bilibili(url):
+        command = build_channel_list_command(resource.url, limit, ignore_config=ignore_config, cookies_path=cookies_path)
+        raw = _bilibili_json(command, '枚举 B 站列表')
+        entries = bilibili.checked_entries(raw, resource, limit)
+        return {'url': resource.url, 'count': len(entries), 'entries': entries}
     command = build_channel_list_command(url, limit, ignore_config=ignore_config, cookies_path=cookies_path)
     result = run_tool(command, capture_output=True, text=True)
     if result.returncode != 0:
@@ -417,22 +526,57 @@ def upgrade_ytdlp() -> bool:
     return True
 
 
+def _download_bilibili_subtitle(url, video_path, identifier, cookies_path):
+    # 单独获取字幕：字幕接口错误不应阻止视频下载，且不能串用磁盘上的旧字幕。
+    try:
+        with TemporaryDirectory(prefix='.ytd-sub-', dir=video_path.parent) as temp:
+            directory = Path(temp)
+            template = str(directory).replace('%', '%%') + os.sep + '%(id)s.%(ext)s'
+            command = _bilibili_command(url, [
+                '--skip-download', '--no-simulate', '--no-playlist', '--match-filters', f'id={identifier}',
+                '--write-subs', '--write-auto-subs', '--sub-langs', bilibili.SUB_LANGS, '--sub-format', 'srt/vtt',
+                '--no-write-thumbnail', '-o', template,
+            ], 'BiliBili', cookies_path)
+            result = run_tool(command, capture_output=True, text=True, encoding='utf-8', errors='replace')
+            subtitle, tried_conversion = bilibili.publish_subtitle(directory, video_path, identifier)
+            if subtitle:
+                return subtitle
+            reason = bilibili.error_reason(result.stderr)
+            if tried_conversion:
+                reason = '字幕格式无效或 VTT 转换失败'
+            elif not reason:
+                reason = '字幕请求失败' if result.returncode else '未提供可用的中英文字幕（弹幕不是字幕）'
+    except OSError:
+        reason = '无法保存或转换字幕文件'
+    print(f'⚠️  B 站字幕不可用：{reason}；视频已保存：{video_path}', file=sys.stderr)
+    return None
+
+
 def download_video(url: str, output_dir: str = None,
                    no_po_token: bool = False,
                    ignore_config: bool = False, *, auto_transcribe: bool = None,
                    download_subtitles: bool = True, transcriber=None, cookies_path: str = None) -> dict:
-    """未指定转写策略时保留原行为：仅 YouTube 缺字幕时尝试转写。"""
+    """没有平台字幕时，才按照本次下载策略决定是否转写。"""
+    resource = resolve_bilibili(url)
+    url = resource.url if resource else url.strip()
     require_video_url(url)
-    url = url.strip()
     youtube = is_youtube_url(url)
     if auto_transcribe is None:
-        auto_transcribe = youtube and download_subtitles
+        if resource and download_subtitles:
+            value = os.getenv('AUTO_TRANSCRIBE', 'false').strip().lower()
+            if value not in ('true', 'false'):
+                raise ValueError('AUTO_TRANSCRIBE 必须为 true 或 false')
+            auto_transcribe = value == 'true'
+        else:
+            auto_transcribe = youtube and download_subtitles
+    if not download_subtitles:
+        auto_transcribe = False
+    if resource and cookies_path is None:
+        cookies_path = platform_cookies('bilibili')
 
     # 在创建输出目录或查询视频前拒绝错误配置。
     get_max_video_height()
-    configured_proxy = os.getenv('YT_DLP_PROXY', '').strip()
-    if configured_proxy:
-        validate_proxy(configured_proxy)
+    configured_proxy()
 
     if output_dir is None:
         output_dir = Path.cwd()
@@ -454,26 +598,26 @@ def download_video(url: str, output_dir: str = None,
         print("   ⚠️  PO Token 服务未运行，尝试其他方式...")
 
     print("\n📊 获取视频信息...")
-    info_result = run_tool(
-        build_info_command(url, no_po_token=no_po_token,
-                           ignore_config=ignore_config,
-                           use_po_token=use_po_token, cookies_path=cookies_path),
-        capture_output=True,
-        text=True,
-    )
-    if info_result.returncode != 0:
-        raise RuntimeError(
-            f"获取视频信息失败: {sanitize_sensitive_text(info_result.stderr.strip())}"
+    if resource:
+        info = _bilibili_video_info(resource, cookies_path)
+        url = info['webpage_url']
+        output_dir = output_dir.expanduser().resolve()
+    else:
+        info_result = run_tool(
+            build_info_command(url, no_po_token=no_po_token, ignore_config=ignore_config,
+                               use_po_token=use_po_token, cookies_path=cookies_path),
+            capture_output=True, text=True,
         )
-    try:
-        raw_info = json.loads(info_result.stdout)
-    except json.JSONDecodeError as exc:
-        raise RuntimeError(f"yt-dlp 返回了无效 JSON: {exc}") from exc
-
-    require_single_video_info(raw_info)
+        if info_result.returncode != 0:
+            raise RuntimeError(f"获取视频信息失败: {sanitize_sensitive_text(info_result.stderr.strip())}")
+        try:
+            raw_info = json.loads(info_result.stdout)
+        except json.JSONDecodeError as exc:
+            raise RuntimeError(f"yt-dlp 返回了无效 JSON: {exc}") from exc
+        require_single_video_info(raw_info)
+        info = {field: raw_info.get(field) for field in VIDEO_INFO_FIELDS}
 
     output_dir = ensure_directory(output_dir)
-    info = {field: raw_info.get(field) for field in VIDEO_INFO_FIELDS}
     title = info.get('title') or 'Unknown'
     duration = info.get('duration')
     video_id = info.get('id') or 'unknown'
@@ -482,7 +626,12 @@ def download_video(url: str, output_dir: str = None,
     print(f"   视频ID: {video_id}")
 
     print("\n📥 开始下载...")
-    if youtube:
+    if resource:
+        # yt-dlp 的旧返回有时不带 _p1；文件名始终带稿件实际 BV 号和分 P。
+        archive = urlsplit(url).path.rsplit('/', 1)[-1]
+        stem = f'{archive}_p{resource.part}'
+        filename = f'{stem}.%(ext)s'
+    elif youtube:
         filename = f'{video_id}.%(ext)s'
     else:
         url_hash = hashlib.sha256(url.encode('utf-8')).hexdigest()[:16]
@@ -490,15 +639,23 @@ def download_video(url: str, output_dir: str = None,
     output_template = str(output_dir / filename)
     if cookies_path is None:
         cookies_path = os.getenv('YOUTUBE_COOKIES_PATH', '').strip()
+    # yt-dlp 将目录里的 % 也当作模板转义字符。
+    if resource:
+        output_template = str(output_dir).replace('%', '%%') + os.sep + filename
     download_cmd = build_download_command(
         url, output_template, use_po_token=use_po_token,
         cookies_path=cookies_path, ignore_config=ignore_config,
         download_subtitles=download_subtitles,
         po_token_url=po_token_url,
         disable_po_token=(no_po_token or not po_token_enabled),
+        expected_bilibili_id=video_id if resource else None,
     )
-    download_result = run_tool(download_cmd, capture_output=True, text=True)
+    encoding = {'encoding': 'utf-8', 'errors': 'replace'} if resource else {}
+    download_result = run_tool(download_cmd, capture_output=True, text=True, **encoding)
     if download_result.returncode != 0:
+        if resource:
+            reason = bilibili.error_reason(download_result.stderr) or '下载工具未能保存指定视频'
+            raise RuntimeError(f'B 站视频下载失败：{reason}')
         safe_stderr = sanitize_sensitive_text(download_result.stderr or '').strip()
         detail = f": {safe_stderr}" if safe_stderr else ''
         raise RuntimeError(f"视频下载失败，yt-dlp 退出码 {download_result.returncode}{detail}")
@@ -514,7 +671,11 @@ def download_video(url: str, output_dir: str = None,
             raise RuntimeError('yt-dlp 返回了无效的视频路径') from exc
         if not isinstance(path, str) or not path:
             raise RuntimeError('yt-dlp 未返回有效的视频路径')
+        if resource and video_path is not None:
+            raise RuntimeError('yt-dlp 返回了多个 B 站视频路径，拒绝继续')
         video_path = Path(path)
+    if resource and video_path and (video_path.parent != output_dir or video_path.stem != stem or video_path.is_symlink()):
+        raise RuntimeError('yt-dlp 未返回当前 B 站分 P 的保存路径')
     visible_stdout = ''.join(visible_lines)
     if youtube and video_path is None:  # 兼容未报告最终路径的旧版本
         for ext in ('.mp4', '.webm', '.mkv'):
@@ -522,15 +683,18 @@ def download_video(url: str, output_dir: str = None,
             if potential.is_file():
                 video_path = potential
                 break
-    if visible_stdout:
-        print(sanitize_sensitive_text(visible_stdout), end='')
-    if download_result.stderr:
-        print(sanitize_sensitive_text(download_result.stderr), end='', file=sys.stderr)
+    if not resource:
+        if visible_stdout:
+            print(sanitize_sensitive_text(visible_stdout), end='')
+        if download_result.stderr:
+            print(sanitize_sensitive_text(download_result.stderr), end='', file=sys.stderr)
     if not video_path or not video_path.is_file() or not video_path.stat().st_size:
         raise RuntimeError('下载后未找到有效的视频文件')
 
     subtitle_path = None
-    if youtube and download_subtitles:
+    if resource and download_subtitles:
+        subtitle_path = _download_bilibili_subtitle(url, video_path, video_id, cookies_path)
+    elif youtube and download_subtitles:
         for lang in ('.zh', '.zh-CN', '.zh-Hans', '.zh-TW', '.zh-Hant', '.en'):
             potential = output_dir / f'{video_id}{lang}.vtt'
             if potential.is_file() and potential.stat().st_size:
@@ -545,9 +709,31 @@ def download_video(url: str, output_dir: str = None,
     elif auto_transcribe:
         print("⚠️  未找到字幕，将使用 Whisper 生成...")
         generate = transcriber or generate_subtitle_with_whisper
-        whisper_result = generate(str(video_path), output_dir)
-        if whisper_result:
-            subtitle_path = Path(whisper_result)
+        if resource:
+            try:
+                with TemporaryDirectory(prefix='.ytd-transcribe-', dir=output_dir) as temp:
+                    staging = Path(temp)
+                    whisper_result = generate(str(video_path), staging)
+                    generated = Path(whisper_result) if whisper_result else None
+                    if (not generated or generated.parent != staging or generated.is_symlink()
+                            or not generated.is_file() or not generated.stat().st_size):
+                        raise RuntimeError('转写未返回当前任务的有效字幕')
+                    subtitle_path = video_path.with_suffix('.whisper.vtt')
+                    generated.replace(subtitle_path)
+            except (DependencyError, RuntimeError, ValueError, OSError, subprocess.SubprocessError) as exc:
+                error = DependencyError if isinstance(exc, DependencyError) else RuntimeError
+                # 保留本地转写的错误类别与提示，但不回显子进程命令或模型下载链接。
+                if isinstance(exc, (DependencyError, ValueError, RuntimeError)):
+                    detail = re.sub(r'https?://[^\s<>"\']+', '[网址已隐藏]', str(exc))
+                    detail = detail.removesuffix(f'；视频已保存：{video_path}')
+                    detail = detail.removesuffix(f'，视频已保存：{video_path}')
+                    raise error(f'{detail}；视频已保存：{video_path}') from None
+                raise error(f'语音转写失败；视频已保存：{video_path}') from None
+        else:
+            whisper_result = generate(str(video_path), output_dir)
+            if whisper_result:
+                subtitle_path = Path(whisper_result)
+        if subtitle_path:
             print(f"✅ Whisper 字幕生成完成: {subtitle_path.name}")
 
     return {
@@ -623,14 +809,14 @@ def build_parser() -> argparse.ArgumentParser:
         description='查询或下载单个视频；原有 URL 和输出目录位置参数仍可使用。',
         allow_abbrev=False,
     )
-    parser.add_argument('url', nargs='?', help='视频网址；--limit 可用于 YouTube 频道或播放列表')
+    parser.add_argument('url', nargs='?', help='视频网址；--limit 可用于 YouTube 频道/播放列表、B 站空间/合集/系列')
     parser.add_argument('output_dir', nargs='?', help='下载输出目录（默认当前目录）')
     parser.add_argument('--output-dir', dest='output_dir_option',
                         help=argparse.SUPPRESS)
     parser.add_argument('--info-only', action='store_true',
                         help='只查询单视频元数据，并将 JSON 写到标准输出')
     parser.add_argument('--channel-info', action='store_true',
-                        help='只查询 YouTube 频道资料（含头像和横幅），输出 JSON')
+                        help='只查询 YouTube 频道或 B 站 UP 主资料（含头像和横幅），输出 JSON')
     parser.add_argument('--limit', type=int,
                         help='枚举频道/播放列表的前 N 条视频，输出 JSON')
     parser.add_argument('--no-po-token', action='store_true',

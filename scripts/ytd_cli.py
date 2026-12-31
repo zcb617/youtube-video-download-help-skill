@@ -10,7 +10,7 @@ from pathlib import Path
 import re
 import sys
 
-from utils import AUTO_GPU, classify_youtube_url, non_negative_int, time_to_seconds, user_config
+from utils import AUTO_GPU, non_negative_int, platform_cookies, time_to_seconds
 from youtube_transcript import TranscriptError, cancellation_signals, fetch_transcript, task_directory, video_id_from_url
 from ytd_content_tools import add_content_commands, display_content
 from ytd_deps import DependencyError, doctor, ffmpeg_path, local_model, setup
@@ -55,6 +55,8 @@ def positive_int(value):
 
 def build_parser():
     video = '"https://youtu.be/jNQXAC9IVRw"'
+    bili_video = '"https://www.bilibili.com/video/BV1xx411c7mD/"'
+    bili_space = '"https://space.bilibili.com/3985676"'
     root = Parser(prog='ytd', description=(
         '查询、下载、剪辑视频并处理字幕。方括号表示可选，竖线表示任选其一。\n'
         '首次使用若提示未配置，请运行 ytd setup --yes。\n'
@@ -70,7 +72,7 @@ def build_parser():
         parser.set_defaults(handler=handler)
         if handler is remote:
             parser.add_argument('--cookies', metavar='FILE',
-                                help='YouTube 登录凭证文件，支持相对路径和 ~\n优先级：--cookies > config.ini [youtube] cookies > YOUTUBE_COOKIES_PATH')
+                                help='YouTube 或 B 站的登录凭证文件，支持相对路径和 ~\n优先级：--cookies > config.ini 对应平台的 cookies > 对应平台环境变量\nYouTube：YOUTUBE_COOKIES_PATH；B 站：BILIBILI_COOKIES_PATH')
         return parser
 
     command(commands, 'version', '显示版本、平台和打包信息', lambda a: version_info(),
@@ -123,34 +125,35 @@ def build_parser():
                             help='缺少模型时的下载平台，默认 huggingface\n可选：' + '、'.join(MODEL_SOURCES) + '（魔搭）')
 
     def video_options(parser):
-        parser.add_argument('url', metavar='URL', help='单个视频的网址，不是频道或播放列表')
+        parser.add_argument('url', metavar='URL', help='单个视频网址；B 站分 P 可用 ?p=N，不指定取第 1 P')
         parser.add_argument('--no-po-token', action='store_true',
                             help='跳过 YouTube 验证服务，默认在服务启用且可用时使用')
 
     p = command(commands, 'info', '查询单个视频的信息，不下载视频', remote,
-                [f'info {video}', f'info {video} --json'],
-                '显示标题、频道、时长和网址；用 --json 获取更多字段。')
+                [f'info {video}', f'info {bili_video} --json'],
+                '显示标题、频道或 UP 主、时长和网址；B 站 b23.tv 分享短链可直接使用。')
     video_options(p)
-    p = command(commands, 'channel', '查询 YouTube 频道资料和博主头像', remote,
-                ['channel "https://www.youtube.com/@YouTube" --json'],
-                '返回频道名称、ID、网址、头像、横幅、简介和订阅人数，不下载图片或视频。')
-    p.add_argument('url', metavar='URL', help='YouTube 频道网址，例如 https://www.youtube.com/@YouTube')
-    p = command(commands, 'list', '列出 YouTube 频道或播放列表中的视频', remote,
-                ['list "https://www.youtube.com/@YouTube/videos" --limit 5'],
+    p = command(commands, 'channel', '查询 YouTube 频道或 B 站 UP 主资料', remote,
+                ['channel "https://www.youtube.com/@YouTube" --json', f'channel {bili_space} --json'],
+                '返回名称、ID、网址、头像、横幅、简介和订阅或粉丝人数，不下载图片或视频。')
+    p.add_argument('url', metavar='URL', help='YouTube 频道或 B 站 UP 主空间/投稿页网址')
+    p = command(commands, 'list', '列出 YouTube 频道/播放列表或 B 站投稿/合集/系列中的视频', remote,
+                ['list "https://www.youtube.com/@YouTube/videos" --limit 5', f'list {bili_space} --limit 5 --json'],
                 '只列出视频，不下载。查询单个视频请用 ytd info。')
-    p.add_argument('url', metavar='URL', help='YouTube 频道或播放列表的网址')
+    p.add_argument('url', metavar='URL', help='YouTube 频道/播放列表或 B 站 UP 主空间/合集/系列网址')
     p.add_argument('--limit', type=int, default=10, metavar='N', help='最多列出的条数，必须是正整数，默认 10')
 
     p = command(commands, 'download', '下载视频，可同时获取字幕或将语音转为字幕', remote,
-                [f'download {video} -o ./videos', f'download {video} --no-subtitles',
+                [f'download {video} -o ./videos', f'download {bili_video} --no-subtitles',
                  f'download {video} --auto-transcribe -m base -l en',
                  f'download {video} --transcript-only -o ./notes --json',
                  f'download {video} --transcript-only --gpu',
                  f'download {video} --auto-transcribe --gpu 1 --min-memory 3072'],
-                '默认尝试获取 YouTube 的中英文 VTT 字幕，其他网站默认只下载视频。\n'
+                '默认尝试获取 YouTube 和 B 站的中英文字幕，统一返回 VTT；其他网站默认只下载视频。\n'
+                'B 站可直接用 BV、av 或 b23.tv 分享网址；每次只下载指定分 P，弹幕不是字幕。\n'
                 '默认按最高 1080p 选择视频，可用 MAX_VIDEO_HEIGHT 设置高度上限。\n'
                 '四种模式只能选一种。普通下载默认不转写，可加 --auto-transcribe 或设置 AUTO_TRANSCRIBE=true。\n'
-                '只要逐字稿时用 --transcript-only：依次尝试原语言人工字幕、自动字幕、原声音频转写；不下载画面。\n'
+                'YouTube 只要逐字稿时用 --transcript-only：依次尝试原语言人工字幕、自动字幕、原声音频转写；不下载画面。\n'
                 '逐字稿保存为 TXT 全文及带分段时间和视频信息的 JSON，不覆盖同名文件。\n'
                 '逐字稿转写只用本地模型，缺少模型请先运行 ytd setup --model MODEL --yes；不接受 --language 或 --source。\n'
                 '--source 不能与 --local-only 或 --model-path 同用。')
@@ -381,42 +384,28 @@ def save_transcript(output, paths, result):
             raise
 
 
-def youtube_cookies(value):
-    if value is None:
-        path, config = user_config()
-        value = config.get('youtube', 'cookies', fallback='')
-        if value and not Path(value).expanduser().is_absolute():
-            value = path.parent / value
-        if not value:
-            value = os.getenv('YOUTUBE_COOKIES_PATH', '').strip()
-            if not value:
-                return ''
-    file = Path(value).expanduser().absolute()
-    if not file.is_file() or not os.access(file, os.R_OK):
-        raise ValueError(f'Cookies 文件不存在或不可读：{file}')
-    return str(file)
-
-
 def remote(args):
     import download_video as backend
     url = args.url.strip()
-    youtube = backend.is_youtube_url(url)
-    if not youtube and args.cookies is not None:
-        raise ValueError('--cookies 仅支持 YouTube 网址')
-    cookies = youtube_cookies(args.cookies) if youtube else ''
     if args.command == 'download':
         validate_download_options(args)
-        if args.transcript_only:
-            return download_transcript(args, partial(backend.build_info_command, no_po_token=args.no_po_token, cookies_path=cookies), url)
+    if args.command == 'list' and args.limit < 1:
+        raise ValueError('--limit 必须是正整数')
+    resource = backend.resolve_bilibili(url)
+    if resource:
+        url = resource.url
+        platform = 'bilibili'
+    else:
+        platform = 'youtube' if backend.is_youtube_url(url) else None
+    if args.command == 'download' and args.transcript_only and resource:
+        raise ValueError('B 站暂不支持 --transcript-only；目前此模式仅支持 YouTube 普通视频')
+    if not platform and args.cookies is not None:
+        raise ValueError('--cookies 仅支持 YouTube 或 B 站网址')
+    cookies = platform_cookies(platform, args.cookies) if platform else ''
+    if args.command == 'download' and args.transcript_only:
+        return download_transcript(args, partial(backend.build_info_command, no_po_token=args.no_po_token, cookies_path=cookies), url)
     if args.command == 'channel':
         return backend.fetch_channel_info(url, ignore_config=True, cookies_path=cookies)
-    if args.command == 'list':
-        if not backend.is_youtube_url(url) or classify_youtube_url(url) not in ('channel', 'playlist'):
-            raise ValueError('list 需要 YouTube 频道或播放列表网址')
-        if args.limit < 1:
-            raise ValueError('--limit 必须是正整数')
-    else:
-        backend.require_video_url(url)
     if args.command == 'list':
         return backend.enumerate_videos(url, args.limit, ignore_config=True, cookies_path=cookies)
     if args.command == 'info':

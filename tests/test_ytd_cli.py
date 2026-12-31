@@ -6,6 +6,7 @@ from pathlib import Path
 import shlex
 import shutil
 import signal
+import site
 import subprocess
 import sys
 import tempfile
@@ -20,6 +21,9 @@ import ytd_deps
 
 VIDEO = 'https://youtu.be/Ckt1cj0xjRM'
 CHANNEL = 'https://www.youtube.com/@example/videos'
+BILI_BV = 'BV1aa111a1aa'
+BILI_VIDEO = f'https://www.bilibili.com/video/{BILI_BV}'
+BILI_SPACE = 'https://space.bilibili.com/123'
 
 
 class CommandTests(unittest.TestCase):
@@ -33,7 +37,8 @@ class CommandTests(unittest.TestCase):
         (self.bin / 'python3').symlink_to(sys.executable)
         self.env = dict(os.environ, PATH=f"{self.bin}:{os.environ['PATH']}",
                         PYTHONPATH=str(self.cwd), PYTHON_DOTENV_DISABLED='1',
-                        XDG_CONFIG_HOME=str(self.cwd / 'config'), YOUTUBE_COOKIES_PATH='',
+                        XDG_CONFIG_HOME=str(self.cwd / 'config'),
+                        YOUTUBE_COOKIES_PATH='', BILIBILI_COOKIES_PATH='',
                         HF_HUB_CACHE=str(self.cwd / 'hf'), MODELSCOPE_CACHE=str(self.cwd / 'ms'),
                         PO_TOKEN_ENABLED='false', YT_DLP_PROXY='', FFMPEG_PATH='', AUTO_TRANSCRIBE='false')
 
@@ -164,6 +169,145 @@ print(json.dumps({'id': 'Ckt1cj0xjRM', 'title': '样片', 'channel_id': 'UC' + '
         self.invoke('download', VIDEO, '--cookies', 'cli file.txt')
         args = json.loads((self.cwd / 'download-args.json').read_text())
         self.assertEqual(args[args.index('--cookies') + 1], str(self.cwd / 'cli file.txt'))
+
+    def test_bilibili_cookie_priority_scope_and_no_po_token(self):
+        self.env.update(PO_TOKEN_ENABLED='true', BILIBILI_COOKIES_PATH='env B.txt', YOUTUBE_COOKIES_PATH='env YT.txt',
+                        HOME=str(self.cwd), PYTHONUSERBASE=site.getuserbase())
+        config = self.cwd / 'config/ytd/config.ini'
+        config.parent.mkdir(parents=True)
+        env_bili = self.cwd / 'env B.txt'
+        config_bili = config.parent / 'conf B.txt'
+        home_bili = self.cwd / 'home B.txt'
+        env_yt = self.cwd / 'env YT.txt'
+        for file in (env_bili, config_bili, home_bili, env_yt):
+            file.write_text('测试占位文件，不含真实凭证')
+        self.executable('yt-dlp', '''import json, sys
+from pathlib import Path
+args = sys.argv[1:]
+Path('observed.json').write_text(json.dumps(args))
+if 'bilibili.com' in args[-1] and 'evil.invalid' not in args[-1]:
+    assert '--extractor-args' not in args and '--js-runtimes' not in args
+    print(json.dumps({'id': 'BV1aa111a1aa_p1', 'title': 'B站样片'}))
+else:
+    print(json.dumps({'id': 'Ckt1cj0xjRM', 'title': '其他网站'}))
+''')
+
+        def cookie():
+            logged = json.loads((self.cwd / 'observed.json').read_text())
+            return logged[logged.index('--cookies') + 1] if '--cookies' in logged else None
+
+        self.invoke('info', BILI_VIDEO, '--json')
+        self.assertEqual(cookie(), str(env_bili))
+        config.write_text('[youtube]\n\n[bilibili]\ncookies = conf B.txt\n')
+        self.invoke('info', BILI_VIDEO, '--json')
+        self.assertEqual(cookie(), str(config_bili))
+        config.write_text('[bilibili]\ncookies = ~/home B.txt\n')
+        self.invoke('info', BILI_VIDEO, '--json')
+        self.assertEqual(cookie(), str(home_bili))
+        self.invoke('info', BILI_VIDEO, '--cookies', 'env B.txt', '--json')
+        self.assertEqual(cookie(), str(env_bili))
+        config.write_text('[bilibili]\ncookies = missing\n')
+        self.assertIn('文件不存在', self.invoke('info', BILI_VIDEO, '--json', status=2))
+        self.assertIn('文件不存在', self.invoke('info', BILI_VIDEO, '--cookies', 'missing', '--json', status=2))
+        self.assertEqual(cookie(), str(env_bili))
+        self.env['PO_TOKEN_ENABLED'] = 'false'
+        self.invoke('info', VIDEO, '--json')
+        self.assertEqual(cookie(), str(env_yt))
+        forged = 'https://www.bilibili.com.evil.invalid/video/' + BILI_BV
+        self.invoke('info', forged, '--json')
+        self.assertIsNone(cookie())
+        self.assertIn('仅支持', self.invoke('info', forged, '--cookies', 'env B.txt', '--json', status=2))
+        prior = (self.cwd / 'observed.json').read_bytes()
+        self.assertIn('暂不支持 --transcript-only',
+                      self.invoke('download', BILI_VIDEO, '--transcript-only', '--json', status=2))
+        self.assertEqual((self.cwd / 'observed.json').read_bytes(), prior)
+
+    def test_bilibili_list_uses_valid_video_entries_and_reports_failures(self):
+        self.executable('yt-dlp', '''import json, sys
+from pathlib import Path
+args = sys.argv[1:]
+assert all(x in args for x in ('--simulate', '--flat-playlist', '--dump-single-json'))
+assert args[args.index('--playlist-end') + 1] == '2'
+assert args[args.index('--cookies') + 1] == str(Path('B站.txt').resolve())
+assert '--extractor-args' not in args
+url = args[-1]
+if '/333/' in url:
+    sys.exit('Request is blocked by server (412) https://secret.invalid/?sig=DO_NOT_SHOW')
+item = {'id': '123', '_type': 'playlist', 'entries': [
+    {'id': 'BV1aa111a1aa', 'url': 'https://www.bilibili.com/video/BV1aa111a1aa?p=2', 'title': '第一个'},
+    {'id': 'BV1bb222b2bb', 'url': 'https://www.bilibili.com/video/BV1bb222b2bb', 'duration': 5},
+    {'id': 'BV1cc333c3cc', 'url': 'https://www.bilibili.com/video/BV1cc333c3cc'},
+]}
+if 'lists' in url:
+    sid = url.split('lists/')[1].split('?')[0]
+    item['id'] = '123_' + sid
+    assert args[args.index('--use-extractors')+1] == ('BilibiliSeriesList' if 'type=series' in url else 'BilibiliCollectionList')
+else:
+    item['entries'].insert(0, {'ie_key': 'BilibiliCollectionList', 'url': 'https://space.bilibili.com/123/lists/99'})
+if '/222/' in url:
+    item.update(id='222', entries=[])
+print(json.dumps(item))
+''')
+        (self.cwd / 'B站.txt').touch()
+        args = ('--limit', '2', '--cookies', 'B站.txt', '--json')
+        for url in (BILI_SPACE, BILI_SPACE + '/channel/collectiondetail?sid=456', BILI_SPACE + '/lists/456?type=series'):
+            with self.subTest(url=url):
+                report = self.invoke('list', url, *args)
+                self.assertEqual(report['count'], 2)
+                self.assertEqual([r['id'] for r in report['entries']], [BILI_BV, 'BV1bb222b2bb'])
+                self.assertEqual(report['entries'][0]['url'], BILI_VIDEO + '?p=2')
+                self.assertIsNone(report['entries'][1]['title'])
+                self.assertIsNone(report['entries'][1]['thumbnails'])
+        self.assertEqual(self.invoke('list', 'https://space.bilibili.com/222', *args)['entries'], [])
+        error = self.invoke('list', 'https://space.bilibili.com/333', *args, status=1)
+        self.assertIn('访问频繁', error)
+        self.assertNotIn('DO_NOT_SHOW', error + self.logs)
+
+    @unittest.skipUnless(shutil.which('ffmpeg') and shutil.which('ffprobe'), '需要 FFmpeg 和 FFprobe')
+    def test_bilibili_local_av_fixture_and_vtt_pipeline(self):
+        for part in (1, 2):
+            subprocess.run(['ffmpeg', '-v', 'error', '-f', 'lavfi', '-i', 'testsrc2=s=128x72:r=12',
+                            '-f', 'lavfi', '-i', 'anullsrc=r=48000:cl=mono', '-t', str(part),
+                            '-c:v', 'libx264', '-c:a', 'aac', f'part{part}.mp4'], cwd=self.cwd, check=True)
+        self.executable('yt-dlp', '''import json, shutil, sys
+from pathlib import Path
+args = sys.argv[1:]
+bv = 'BV1aa111a1aa'
+if '--yes-playlist' in args:
+    print(json.dumps({'_type': 'playlist', 'id': bv,
+                      'entries': [{'url': f'https://www.bilibili.com/video/{bv}?p=2'}]}))
+else:
+    part = int(args[-1].rsplit('?p=', 1)[1])
+    identifier = f'{bv}_p{part}'
+    if '--dump-single-json' in args:
+        print(json.dumps({'id': identifier, 'duration': part, 'title': f'分 P {part}'}))
+    else:
+        template = args[args.index('-o')+1].replace('%%', '%').replace('%(id)s', identifier)
+        if '--skip-download' in args:
+            Path(template.replace('%(ext)s', 'zh-CN.srt')).write_text(
+                f'1\\n00:00:00,125 --> 00:00:00,875\\n分 P {part}\\n第二行\\n', encoding='utf-8')
+        else:
+            destination = template.replace('%(ext)s', 'mp4')
+            shutil.copyfile(f'part{part}.mp4', destination)
+            print('__YT_DLP_VIDEO_PATH__' + json.dumps(destination))
+''')
+        for part in (1, 2):
+            with self.subTest(part=part):
+                data = self.invoke('download', f'{BILI_VIDEO}?p={part}', '-o', '有空格 % 文件夹', '--json')
+                self.assertEqual(Path(data['video_path']).name, f'{BILI_BV}_p{part}.mp4')
+                probe = json.loads(subprocess.check_output(['ffprobe', '-v', 'error', '-show_entries',
+                    'format=duration:stream=codec_type', '-of', 'json', data['video_path']]))
+                self.assertEqual({stream['codec_type'] for stream in probe['streams']}, {'video', 'audio'})
+                self.assertAlmostEqual(float(probe['format']['duration']), part, delta=0.05)
+                self.assertEqual(data['duration'], part)
+                subprocess.run(['ffmpeg', '-v', 'error', '-i', data['video_path'], '-f', 'null', '-'], check=True)
+                vtt = Path(data['subtitle_path'])
+                self.assertIn(f'分 P {part}\n第二行', vtt.read_text(encoding='utf-8'))
+                self.invoke('subtitle', 'analyze', str(vtt), '-o', 'analysis.json', '--json')
+                extracted = self.invoke('subtitle', 'extract', str(vtt), '--start', '0', '--end', '1',
+                                        '-o', 'extract.srt', '--json')
+                self.assertEqual(extracted['count'], 1)
+                self.assertIn('00:00:00,125 --> 00:00:00,875', (self.cwd / 'extract.srt').read_text())
 
     def test_channel_metadata_without_video_entries(self):
         self.executable('yt-dlp', '''import json, sys

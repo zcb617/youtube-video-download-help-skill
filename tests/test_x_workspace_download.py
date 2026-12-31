@@ -171,7 +171,7 @@ download('https://video.twimg.com/file.mp4', 1024 * 1024)
             project = Path(tmp)
             scripts = project / 'scripts'
             scripts.mkdir()
-            for name in ('download_video.py', 'utils.py'):
+            for name in ('download_video.py', 'bilibili.py', 'utils.py'):
                 shutil.copy(SCRIPTS / name, scripts / name)
             (project / '.env').write_text('PIP_TARGET=checkout-default\n')
             env = dict(os.environ, PYTHON_DOTENV_DISABLED='1')

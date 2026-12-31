@@ -38,6 +38,24 @@ def user_config():
     return path, config
 
 
+def platform_cookies(platform, value=None):
+    """命令行 > 当前平台配置 > 当前平台环境变量；不为其他网站加载凭证。"""
+    if value is None:
+        config_path, config = user_config()
+        value = config.get(platform, 'cookies', fallback='')
+        if value:
+            file = Path(value).expanduser()
+            value = config_path.parent / file if not file.is_absolute() else file
+        else:
+            value = os.getenv(f'{platform.upper()}_COOKIES_PATH', '').strip()
+            if not value:
+                return ''
+    file = Path(value).expanduser().absolute()
+    if not file.is_file() or not os.access(file, os.R_OK):
+        raise ValueError(f'Cookies 文件不存在或不可读：{file}')
+    return str(file)
+
+
 def non_negative_int(value):
     try:
         number = int(value)

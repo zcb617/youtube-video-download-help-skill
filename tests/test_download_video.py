@@ -19,6 +19,163 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 import download_video as downloader
 
 
+class BilibiliDownloadTests(unittest.TestCase):
+    bv = 'BV1aa111a1aa'
+    url = f'https://www.bilibili.com/video/{bv}'
+    srt = '1\n00:00:00,150 --> 00:00:00,950\n样片\n'
+
+    def setUp(self):
+        directory = tempfile.TemporaryDirectory()
+        self.addCleanup(directory.cleanup)
+        self.output = Path(directory.name)
+        self.calls = []
+        self.subtitle_files = {}
+        self.logs = ''
+        self.media_failure = False
+        self.subtitle_status = 0
+        self.part = 1
+
+    def fake_run(self, command, **kwargs):
+        self.calls.append(command)
+        identifier = f'{self.bv}_p{self.part}'
+        if '--yes-playlist' in command:
+            assert '--flat-playlist' in command and '--simulate' in command
+            assert command[command.index('--playlist-items') + 1] == str(self.part)
+            parts = [] if self.part > 2 else [{'url': self.url + f'?p={self.part}'}]
+            return subprocess.CompletedProcess(command, 0, json.dumps({'_type': 'playlist', 'id': self.bv,
+                                                                       'entries': parts}), '')
+        if '--dump-single-json' in command:
+            info = {'id': identifier, 'duration': self.part, 'title': f'第 {self.part} P',
+                    'formats': [{'url': 'https://cdn.invalid/movie?sign=SECRET'}]}
+            return subprocess.CompletedProcess(command, 0, json.dumps(info), '')
+        assert '--no-playlist' in command
+        assert command[command.index('--match-filters') + 1] == f'id={identifier}'
+        template = command[command.index('-o') + 1]
+        if '--skip-download' in command:
+            assert '--write-auto-subs' in command and '--write-subs' in command
+            directory = Path(template).parent
+            for ending, content in self.subtitle_files.items():
+                (directory / f'{identifier}.{ending}').write_text(content, encoding='utf-8')
+            (directory / f'{self.bv}_p42.zh.srt').write_text(self.srt, encoding='utf-8')
+            return subprocess.CompletedProcess(command, self.subtitle_status, '', self.logs)
+        assert '--write-subs' not in command
+        if self.media_failure:
+            return subprocess.CompletedProcess(command, 1, '', 'HTTP Error 403: https://cdn.invalid/?sig=SECRET')
+        path = Path(template.replace('%(ext)s', 'mp4'))
+        path.write_bytes(b'authorized mock video')
+        return subprocess.CompletedProcess(command, 0, downloader.VIDEO_PATH_MARKER + json.dumps(str(path)),
+                                           'download progress https://cdn.invalid/?sig=SECRET')
+
+    def run_download(self, *args, **kwargs):
+        self.calls.clear()
+        stdout, stderr = io.StringIO(), io.StringIO()
+        with patch.object(downloader, 'run_tool', side_effect=self.fake_run), \
+             patch.object(downloader, 'check_po_token_server') as po_server, \
+             patch.dict(os.environ, {'PO_TOKEN_ENABLED': 'true', 'BILIBILI_COOKIES_PATH': '',
+                                     'YT_DLP_PROXY': '', 'AUTO_TRANSCRIBE': 'false'}, clear=True), \
+             contextlib.redirect_stdout(stdout), contextlib.redirect_stderr(stderr):
+            try:
+                return downloader.download_video(*args, cookies_path='', **kwargs)
+            finally:
+                po_server.assert_not_called()
+                self.messages = stdout.getvalue() + stderr.getvalue()
+                self.assertNotIn('SECRET', self.messages)
+
+    def test_bv_and_av_parts_have_isolated_names_and_durations(self):
+        self.subtitle_files = {'en.srt': self.srt.replace('样片', '第一P')}
+        first = self.run_download(self.url, self.output)
+        self.assertEqual(Path(first['video_path']).name, self.bv + '_p1.mp4')
+        self.assertEqual(first['duration'], 1)
+        self.part = 2
+        self.subtitle_files = {'zh-CN.srt': self.srt.replace('样片', '第二P')}
+        second = self.run_download('https://www.bilibili.com/video/av42?p=2', self.output)
+        self.assertEqual(Path(second['video_path']).name, self.bv + '_p2.mp4')
+        self.assertEqual(second['duration'], 2)
+        self.assertIn('第一P', Path(first['subtitle_path']).read_text())
+        self.assertIn('第二P', Path(second['subtitle_path']).read_text())
+        self.assertTrue(all('--ignore-config' in command and '--js-runtimes' not in command
+                            and '--extractor-args' not in command for command in self.calls))
+        self.assertEqual(list(self.output.glob('.ytd-*')), [])
+
+    def test_invalid_and_out_of_range_parts_never_download(self):
+        for number, commands in [('0', 0), ('NaN', 0), ('2&p=1', 0), ('3', 1)]:
+            with self.subTest(number=number):
+                self.part = 3
+                with self.assertRaisesRegex(ValueError, '分 P'):
+                    self.run_download(self.url + '?p=' + number, self.output)
+                self.assertEqual(len(self.calls), commands)
+                self.assertEqual(list(self.output.iterdir()), [])
+
+    def test_chinese_first_then_manual_within_language_and_valid_conversion(self):
+        def transcribe(*args):
+            self.fail('已有有效字幕时不能准备模型或探测设备')
+
+        for files, expected in [
+            ({'en.srt': '无效', 'ai-zh.srt': self.srt.replace('样片', '中文自动')}, '中文自动'),
+            ({'en-US.srt': self.srt.replace('样片', '英文'), 'ai-en.srt': self.srt.replace('样片', '英文自动')}, '英文'),
+            ({'zh-CN.srt': self.srt.replace('样片', '中文人工'), 'ai-zh.srt': self.srt.replace('样片', '中文自动')}, '中文人工'),
+            ({'zh.srt': '格式错', 'en.srt': self.srt.replace('样片', '英文备选')}, '英文备选'),
+            ({'en.vtt': 'WEBVTT\n\n00:00.150 --> 00:00.950\nEnglish VTT\n'}, 'English VTT'),
+        ]:
+            with self.subTest(files=files.keys()):
+                self.subtitle_files = files
+                data = self.run_download(self.url, self.output, auto_transcribe=True, transcriber=transcribe)
+                subtitle = Path(data['subtitle_path']).read_text(encoding='utf-8')
+                self.assertIn(expected, subtitle)
+                self.assertTrue(subtitle.startswith('WEBVTT\n\n'))
+                self.assertNotIn('0,150', subtitle)
+
+    def test_unavailable_subtitles_follow_the_strategy_without_reusing_stale_files(self):
+        calls = []
+
+        def transcribe(video, staging):
+            path = staging / 'fresh.vtt'
+            path.write_text('WEBVTT\n\n00:00.150 --> 00:00.950\n新转写\n')
+            calls.append(video)
+            return path
+
+        for files, logs, status, reason in [
+            ({'danmaku.xml': '弹幕'}, '', 0, '弹幕不是字幕'), ({}, '', 0, '未提供'),
+            ({}, 'Subtitles are only available when logged in. cookie=SECRET', 0, '登录'),
+            ({'zh.srt': '损坏'}, '', 0, '转换失败'),
+            ({}, 'HTTP error 503 https://example.invalid/?sign=SECRET', 1, '网络'),
+        ]:
+            with self.subTest(reason=reason):
+                self.subtitle_files, self.logs, self.subtitle_status = files, logs, status
+                for suffix in ('platform.vtt', 'whisper.vtt'):
+                    (self.output / f'{self.bv}_p1.{suffix}').write_text('旧字幕')
+                for options in ({}, {'auto_transcribe': False}, {'download_subtitles': False, 'auto_transcribe': True}):
+                    calls.clear()
+                    result = self.run_download(self.url, self.output, transcriber=transcribe, **options)
+                    self.assertIsNone(result['subtitle_path'])
+                    self.assertEqual(calls, [])
+                    if options.get('download_subtitles', True):
+                        self.assertIn(reason, self.messages)
+                    else:
+                        self.assertEqual(len(self.calls), 2)
+                        self.assertNotIn('字幕不可用', self.messages)
+                result = self.run_download(self.url, self.output, auto_transcribe=True, transcriber=transcribe)
+                self.assertEqual(calls, [result['video_path']])
+                self.assertIn('新转写', Path(result['subtitle_path']).read_text())
+                self.assertIn(reason, self.messages)
+
+    def test_video_failure_does_not_try_subtitles_or_transcription(self):
+        self.media_failure = True
+        with self.assertRaisesRegex(RuntimeError, '权限') as error:
+            self.run_download(self.url, self.output, auto_transcribe=True, transcriber=lambda *a: self.fail())
+        self.assertNotIn('SECRET', str(error.exception))
+        self.assertEqual(len(self.calls), 2)
+
+    def test_transcription_failure_reports_retained_video_and_dependency_code(self):
+        def transcribe(video, directory):
+            raise downloader.DependencyError('缺少本地模型')
+
+        with self.assertRaisesRegex(downloader.DependencyError, '缺少本地模型.*视频已保存'):
+            self.run_download(self.url, self.output, auto_transcribe=True, transcriber=transcribe)
+        self.assertTrue((self.output / (self.bv + '_p1.mp4')).is_file())
+        self.assertEqual(list(self.output.glob('.ytd-*')), [])
+
+
 class DownloadVideoTests(unittest.TestCase):
     def test_web_urls_are_not_restricted_to_a_platform(self):
         for url in (

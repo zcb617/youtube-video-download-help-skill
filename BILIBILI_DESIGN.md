@@ -1,0 +1,108 @@
+# ytd 接入 B 站设计方案
+
+状态：设计稿，尚未实施。本文中的命令示例和验收标准描述目标行为，不代表当前版本已支持。
+
+## 1. 目标与现状
+
+沿用 `info`、`download`、`channel`、`list`，根据网址自动识别平台。不增加 `ytd bilibili` 子命令或 `--platform` 参数，也不另写下载器。对调用方而言，换一个网址即可沿用原来的命令、参数和结果字段。
+
+现状依据：本机 `yt-dlp 2026.12.12` 已包含 B 站视频、UP 主投稿、合集和系列解析器。现有 `./ytd info` 已实测取得 `BV1xx411c7mD` 的标题和时长；底层模拟下载也解析过 1080P 格式。尚未验证完整文件下载、登录后字幕、UP 主资料和列表。可解析某个画质不等于所有账号、视频都能下载该画质。
+
+当前缺口：`scripts/download_video.py` 只对 YouTube 请求和查找字幕、传入登录凭证；`scripts/ytd_cli.py` 拒绝其他站点的 `--cookies`，列表和频道也限定为 YouTube。B 站解析器提供的普通字幕为 SRT，部分需登录；现有字幕分析和截取流程以 VTT 为输入。
+
+## 2. 命令和网址
+
+```bash
+VIDEO='https://www.bilibili.com/video/BV1xx411c7mD/'
+SPACE='https://space.bilibili.com/123456'
+
+ytd info "$VIDEO" --json
+ytd download "$VIDEO" -o ./downloads
+ytd download "$VIDEO" --cookies ./bilibili.txt --auto-transcribe --gpu
+ytd download 'https://www.bilibili.com/video/BVxxxxxxxxxx/?p=2' --no-subtitles
+ytd channel "$SPACE" --json
+ytd list "$SPACE" --limit 20 --json
+```
+
+多 P 示例中的 BV 号和空间示例中的用户编号需替换为实际值。带查询参数的网址应加引号。
+
+| 网址类型 | 允许的命令 | 约定 |
+|---|---|---|
+| B 站普通视频 `/video/BV…`、`/video/av…` | `info`、`download` | 每次只处理一个视频或一个分 P |
+| 多 P 视频 `?p=N` | `info`、`download` | 不指定取第 1 P；指定则只取第 N P，非法或越界报错，不退回第 1 P |
+| UP 主空间 `space.bilibili.com/用户编号` 及投稿页 | `channel`、`list` | 分别返回 UP 主资料和公开投稿 |
+| B 站合集、系列页 | `list` | 只列条目，不批量下载；支持的具体网址以实测样例为准 |
+| `b23.tv` 分享短链 | 按最终网址决定 | 先解析跳转，再按上述规则分派；无法确认目标时提示粘贴完整网址 |
+
+只按解析后的主机名及路径判定平台和资源类型，不按网址中是否包含 `bilibili.com` 判断。短链解析不带登录凭证，限制跳转次数，逐跳校验目标，只接受已支持的 B 站域名和安全连接。无关网站保留原通用下载逻辑，不获得任何平台凭证。
+
+## 3. 下载和字幕
+
+沿用现有清晰度上限、音视频合并、输出目录、代理和限速规则。只选择当前账号可访问的格式，不承诺指定画质。单视频命令禁止展开整套分 P 或合集。以实际解析的稿件编号和分 P 标识区分文件，确保同一稿件的不同分 P 不会互相覆盖或串用字幕。
+
+| 下载选项 | B 站目标行为 |
+|---|---|
+| 不指定 | 尝试中英文平台字幕；默认不转写，沿用 `AUTO_TRANSCRIBE` 配置 |
+| `--no-subtitles` | 只下载视频，不取、不生成、不返回字幕 |
+| `--no-transcribe` | 获取平台字幕，没有则只保留视频 |
+| `--auto-transcribe` | 仅在视频已下载且没有可用字幕时调用现有语音识别流程，支持 `--gpu`、`--cpu` 和本地模型等现有参数 |
+| `--transcript-only` | 首期仍仅支持 YouTube；B 站明确报不支持，不下载视频或音频 |
+
+字幕处理顺序：
+
+1. 按 B 站实际返回的语言标识筛选人工和自动字幕，优先中文，其次英文；同语言优先人工。**弹幕不是字幕**，不参与选择，也不能阻止转写。
+2. 只认本次任务、当前分 P 的有效字幕。将 SRT 统一转换为 UTF-8 VTT，保留起止时间、换行和文本；用现有分析、截取命令验证可读性。转换使用临时文件，成功后再写入目标路径。
+3. 首选字幕路径写入 `subtitle_path`。无字幕、字幕需登录或转换失败时给出准确提示，保留已下载视频；按上表决定是否转写。已有可用字幕时不加载模型、不探测显卡。
+4. 视频下载失败不转写。转写失败沿用现有错误处理，明确视频已保存及其路径。提示信息不得污染 `--json` 输出。
+
+## 4. 登录凭证
+
+`info`、`download`、`channel`、`list` 共用 `--cookies FILE`。配置文件仍为 `~/.config/ytd/config.ini`，沿用当前配置目录解析规则。
+
+```ini
+[youtube]
+cookies = youtube.txt
+
+[bilibili]
+cookies = bilibili.txt
+```
+
+- 优先级：命令行 > 当前平台配置 > 当前平台环境变量 > 匿名访问。B 站新增 `BILIBILI_COOKIES_PATH`，YouTube 保持 `YOUTUBE_COOKIES_PATH`。
+- 配置内相对路径以配置目录为准，命令行和环境变量以当前工作目录为准，支持 `~`。显式指定的文件不存在或不可读时直接报错，不回退到其他来源。
+- 只读取当前平台的配置，不跨平台回退。B 站请求不使用 YouTube 专用令牌服务和播放器参数。日志、错误和 JSON 不输出凭证内容或带签名的媒体直链。
+- 登录失效、权限不足、访问频繁和网络失败应按可识别的原因分别提示。只有字幕不可用时，不将已成功的视频下载判为失败。
+
+## 5. 返回结果与兼容性
+
+沿用 `YTD_AI.md` 定义的 JSON 外层结构、字段名、类型及退出码。平台未提供的可选值返回 `null`，不编造数据。
+
+| 命令 | 映射规则 |
+|---|---|
+| `info` | 返回当前分 P 的标题、时长、网址等；UP 主对应 `uploader` 等现有字段。分 P 网址保留 `p` 参数 |
+| `download` | 保持 `video_path`、`subtitle_path`、`title`、`duration`、`file_size`、`video_id`；路径为绝对路径，无字幕返回 `null` |
+| `channel` | 用户编号、昵称、空间网址、头像、头图、简介、粉丝数依次对应 `channelId`、`channelName`、`channelUrl`、`avatarUrl`、`bannerUrl`、`description`、`subscriberCount` |
+| `list` | 保持 `url`、`count`、`entries` 和原条目结构；按平台顺序列出，遵守 `--limit`，`count` 为实际条数；条目网址可直接交给 `info` 或 `download` |
+
+`channel` 先验证底层能否稳定取得 UP 主资料，不能把视频封面当头像，也不能拼接 YouTube 网址。若连用户身份都无法确认，明确报错；是否补充 B 站公开资料接口，待实测后决定。列表请求失败不能伪装成空列表。
+
+## 6. 实施顺序
+
+| 阶段 | 工作内容 | 主要文件 |
+|---|---|---|
+| 一：单视频闭环 | 平台和资源识别、分 P、短链、独立凭证、信息查询、下载、字幕转换、缺字幕转写 | `scripts/utils.py`、`scripts/ytd_cli.py`、`scripts/download_video.py`，新增 `scripts/bilibili.py` 存放 B 站特有逻辑 |
+| 二：UP 主与合集 | 验证真实返回字段和网址形式，适配 `channel`、`list`，拆除这两条命令中写死的 YouTube 网址拼接 | `scripts/bilibili.py`、`scripts/download_video.py`、`scripts/ytd_cli.py` |
+| 三：后续按需评估 | `--transcript-only` 原语言逐字稿、弹幕单独导出、批量下载分 P 或合集 | 不作为前两阶段交付条件 |
+
+每阶段同步更新中文命令帮助、`YTD_AI.md`、`README.zh-CN.md` 及对应测试。复用现有 yt-dlp 和 FFmpeg，不改 C++ 启动器、安装流程和业务入口依赖检查规则。新增脚本需验证已进入安装包。
+
+## 7. 验收清单
+
+自动化测试放在 `tests/test_ytd_cli.py`、`tests/test_download_video.py` 和新增的 `tests/test_bilibili.py`。用脱敏样例模拟平台响应，真实联网验证单独记录，不把账号凭证或受时效影响的直链提交到仓库。
+
+- [ ] 普通 BV、av、分享短链可查询和下载；伪造域名、跨站跳转不会取得 B 站凭证。
+- [ ] 同一多 P 稿件分别下载第 1、2 P，核对时长、文件名和字幕；非法分 P 不产生错误视频。
+- [ ] 匿名及登录两种场景验证凭证优先级、路径规则、无效文件和平台隔离；B 站不调用 YouTube 令牌服务。
+- [ ] 有人工字幕、只有自动字幕、只有弹幕、无字幕、字幕需登录、转换失败分别验证四种下载策略；转写只在需要时执行。
+- [ ] 实际下载一段有权使用的视频，检查文件可播放、音视频轨道和时长；返回的 VTT 可直接用于 `subtitle analyze` 和 `subtitle extract`。
+- [ ] UP 主资料、投稿、合集、系列分别验证字段、顺序、数量上限、空列表与访问失败；条目网址可二次使用。
+- [ ] 回归 YouTube 下载、登录、逐字稿及其他网站通用下载；验证源码和 Linux 安装包中的命令行为一致。

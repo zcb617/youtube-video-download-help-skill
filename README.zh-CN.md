@@ -219,25 +219,44 @@ ytd setup --model base --yes
 ytd transcribe input.mp4 --model base -o input.vtt
 ```
 
-- `info` 和 `download` 接受 yt-dlp 支持的单视频页面或直链，`list` 仅接受 YouTube 频道或播放列表。统一命令忽略本机 yt-dlp 配置，读取项目 `.env`，已有环境变量优先。
+- `info` 和 `download` 接受 yt-dlp 支持的单视频页面或直链；`channel` 查询 YouTube 频道或 B 站 UP 主资料，`list` 列出 YouTube 频道/播放列表或 B 站投稿/合集/系列。统一命令忽略本机 yt-dlp 配置，读取项目 `.env`，已有环境变量优先。
 - 普通视频下载返回 `video_path` 和首选 `subtitle_path`（绝对路径）。`--no-subtitles`、`--no-transcribe`、`--auto-transcribe`、`--transcript-only` 互斥，命令行优先于 `.env` 中的 `AUTO_TRANSCRIBE=true/false`。未配置时默认获取现有字幕、不转写，缺字幕返回 `null`。`--no-subtitles` 不下载字幕、不转写，也不返回之前留下的字幕。
 - `download-x` 是显式的 X 受限下载模式，只接受 `video.twimg.com` 的 HTTPS `.mp4` 或 `.webm` 文件直链，不跟随重定向。默认最多 32 MiB，`--max-bytes` 可调低；不使用代理、登录凭据，不下载字幕也不转写。成功返回 `video_path` 和 `file_size`，不会覆盖已有文件；失败清理临时文件。普通 `download` 和旧工作台调用不受影响。
-- 平台字幕目前只对 YouTube 获取中英文字幕（含平台自动生成的）。`--auto-transcribe` 在找不到字幕时才运行，对其他网站下载的视频也可启用。模型按 `--model` → `WHISPER_MODEL` → `large` 选择；本地缺失时自动下载，除非指定 `--local-only`。已下载的视频不会因转写失败而删除。
+- YouTube 和 B 站会尝试获取中英文字幕（含平台自动生成的），统一返回 VTT。`--auto-transcribe` 在找不到字幕时才运行，对其他网站下载的视频也可启用。模型按 `--model` → `WHISPER_MODEL` → `large` 选择；本地缺失时自动下载，除非指定 `--local-only`。已下载的视频不会因转写失败而删除。
 - `--transcript-only` 只支持 YouTube 普通视频。优先取原语言人工字幕，再试原语言自动字幕；两者不可用才下载原声纯音频转写，不下载画面或配音。输出 TXT 全文及包含分段时间、语言、来源、视频信息的 JSON，不覆盖同名成果。转写只用本地模型；如果缺少所需模型，可先用 `ytd setup --model base --yes` 准备，再在逐字稿命令中加 `--model base`。
 - 转写组件缺失时返回退出码 3，不自动安装软件；可用 `ytd setup --model base --yes` 准备。自动转写和单独的 `ytd transcribe` 均支持 `--language zh`、`--cpu`，单独转写始终只用本地模型。想跳过平台字幕、强制重新识别时，先用 `--no-subtitles` 下载，再执行 `ytd transcribe`。
 - 剪辑和字幕提取均接受秒数或 `HH:MM:SS`，支持小数秒。提取时按片段起点重新计时。合并按顺序配对，条数不等时截断至较短一侧并发出警告。请使用新的输出文件名，已有目标文件可能被覆盖。
 - 任何命令都可加 `--json`。标准输出只有一个对象：成功为 `{"ok":true,"data":{...}}`，失败为 `{"ok":false,"error":{"code":"...","message":"..."}}`。日志在标准错误，调用方不要合并两路输出。退出码：`0` 成功、`1` 执行失败、`2` 参数错误、`3` 缺少依赖、`130` 逐字稿已取消。`doctor` 成功表示检查完成，按 `data.features` 判断具体功能，`setup` 的自动安装计划见 `data.plan`。
 
-### YouTube 登录凭证（Cookies）
+### B 站：普通视频、分 P、UP 主、合集与系列
 
-`info`、`channel`、`list`、`download`（含 `--transcript-only`）支持临时指定文件，例如 `ytd download "$URL" --cookies ./cookies.txt`。长期使用可在 `~/.config/ytd/config.ini`（如设置了绝对路径 `XDG_CONFIG_HOME`，则为其下的 `ytd/config.ini`）中保留原配置并添加：
+```bash
+ytd info 'https://b23.tv/BV1xx411c7mD' --json
+# VIDEO 换成允许你下载的 BV 或 av 稿件网址：同一稿件每次下载一个分 P
+ytd download "$VIDEO" -o ./videos --no-transcribe --json
+ytd channel 'https://space.bilibili.com/3985676' --json
+ytd list 'https://space.bilibili.com/3985676/video' --limit 5 --json
+ytd list 'https://space.bilibili.com/2142762/lists/3662502?type=season' --limit 5 --json
+ytd list 'https://space.bilibili.com/1958703906/lists/547718?type=series' --limit 5 --json
+```
+
+- 视频默认取第 1 P；用带引号的 `…?p=2` 取第 2 P（需稿件确有该分 P）。无效或越界的分 P 报错，不回退；文件以实际 BV 号和分 P 区分。`b23.tv` 分享短链解析时不发送登录凭证，无法确认安全跳转目标时请贴完整网址。
+- 平台字幕优先中文，其次英文，同语言优先人工。弹幕不算字幕。B 站 SRT 转为 VTT 后可直接交给 `ytd subtitle analyze` 或 `ytd subtitle extract`。字幕缺失、需要登录或转换失败时会保留视频；需要本地识别再用 `--auto-transcribe`，例如加 `--gpu --local-only`。B 站不支持 `--transcript-only`。
+- 投稿页、合集和系列只列出视频，不批量下载；访问失败不当作空列表。清晰度以当前账号能访问的格式为准。B 站短链解析和 UP 主公开资料查询仅支持 HTTP(S) 代理，视频和列表仍使用 yt-dlp 的代理设置。
+
+### YouTube 和 B 站登录凭证（Cookies）
+
+`info`、`channel`、`list`、`download` 可临时指定浏览器导出的 Netscape 文本文件，例如 `ytd download "$URL" --cookies ./bilibili.txt`。长期使用可在 `~/.config/ytd/config.ini`（如设置了绝对路径 `XDG_CONFIG_HOME`，则为其下的 `ytd/config.ini`）中保留原配置并按平台添加：
 
 ```ini
 [youtube]
-cookies = cookies.txt
+cookies = youtube.txt
+
+[bilibili]
+cookies = bilibili.txt
 ```
 
-优先级：`--cookies FILE` > 上述配置 > 环境变量 `YOUTUBE_COOKIES_PATH` > 不使用。支持绝对路径和 `~`；配置中的相对路径以配置文件所在目录为准，命令行和环境变量中的相对路径以当前工作目录为准。指定文件不存在或不可读时直接报错。只填写路径，不要分享文件内容。
+优先级：`--cookies FILE` > 当前平台的配置 > 对应环境变量（`YOUTUBE_COOKIES_PATH` 或 `BILIBILI_COOKIES_PATH`）> 匿名访问。支持绝对路径和 `~`；配置中的相对路径以配置文件所在目录为准，命令行和环境变量中的相对路径以当前工作目录为准。指定文件不存在或不可读时直接报错，不回退；两平台不互用凭证。只填写路径，不要分享文件内容。
 
 ### 字幕分析、翻译准备与文案模板
 
@@ -313,9 +332,9 @@ ytd download "$URL" --auto-transcribe --model medium --source modelscope
 python3 scripts/download_video.py "<视频网址>" [输出目录]
 ```
 
-支持 `yt-dlp` 能识别的 HTTP/HTTPS 视频页面和视频直链，不限制网站。例如可传入 X 视频的 MP4 直链。非 YouTube 网址只下载视频，不自动下载字幕或启动 Whisper；YouTube 的原有字幕流程不变。
+支持 `yt-dlp` 能识别的 HTTP/HTTPS 视频页面和视频直链，不限制网站。例如可传入 X 视频的 MP4 直链。除 YouTube 和 B 站外只下载视频，不自动下载字幕或启动 Whisper；YouTube 的原有字幕流程不变，B 站默认不转写。
 
-脚本每次下载一个视频；YouTube 频道或播放列表仍使用 `--limit` 枚举。X 长文网址本身能否解析取决于 `yt-dlp`，如果不能解析，需要提供长文中实际的视频地址。
+脚本每次下载一个视频；YouTube 频道/播放列表和 B 站空间/合集/系列使用 `--limit` 枚举。X 长文网址本身能否解析取决于 `yt-dlp`，如果不能解析，需要提供长文中实际的视频地址。
 
 ### 旧脚本：转写模型准备
 

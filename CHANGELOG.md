@@ -2,6 +2,12 @@
 
 记录面向用户和第三方调用者的改动。版本号和打包方式见 [版本规则](VERSIONING.md)。更早的脚本修复记录见 [FIXES_AND_IMPROVEMENTS.md](FIXES_AND_IMPROVEMENTS.md)。
 
+## 0.3.0
+
+- `info`、`download` 支持 B 站 BV、av、分 P 视频和 b23.tv 短链接。B 站登录凭证可通过 `--cookies` 或配置文件的 `[bilibili]` 单独指定。
+- B 站平台字幕自动转换为 VTT；没有可用字幕时，可用 `--auto-transcribe` 生成字幕。
+- `channel` 支持查询 UP 主资料，`list` 支持列出投稿、合集和系列。匿名查询投稿可能受平台限制。
+
 ## 0.2.5
 
 - YouTube 查询、下载和逐字稿支持 `--cookies FILE` 和 `config.ini` 的 `[youtube] cookies`。命令行优先于配置文件和环境变量，指定文件不可用时直接报错。
