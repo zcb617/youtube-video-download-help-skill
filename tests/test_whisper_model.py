@@ -158,3 +158,37 @@ class WhisperModelTests(unittest.TestCase):
                     transcribe = run.call_args_list[1]
                     self.assertIn('--local-only', transcribe.args[0])
                     self.assertEqual(transcribe.kwargs['timeout'], 600)
+
+    def test_transcribe_enables_vad_and_clamps_segments_within_audio_duration(self):
+        from types import SimpleNamespace
+
+        recorded = {}
+
+        class FakeModel:
+            def __init__(self, *args, **kwargs):
+                pass
+
+            def transcribe(self, path, language=None, beam_size=5, vad_filter=False):
+                recorded['vad_filter'] = vad_filter
+                return [
+                    SimpleNamespace(start=0.0, end=2.5, text='  '),
+                    SimpleNamespace(start=1.0, end=9.5, text='正常片段'),
+                    SimpleNamespace(start=8.0, end=29.98, text='尾段超出总时长'),
+                    SimpleNamespace(start=10.5, end=30.0, text='总时长外幻觉'),
+                ], SimpleNamespace(language='zh', language_probability=0.99, duration=10.0)
+
+        sys.modules['faster_whisper'].WhisperModel = FakeModel
+        output = self.root / 'out.vtt'
+        report = self.root / 'report.json'
+        with contextlib.redirect_stdout(io.StringIO()):
+            ok = whisper.transcribe(
+                str(self.root / 'audio.webm'), str(output), 'cpu', -1,
+                str(self.root), 'auto', transcript_report=str(report), local_only=True,
+            )
+        self.assertTrue(ok)
+        self.assertTrue(recorded['vad_filter'])
+        vtt = output.read_text(encoding='utf-8')
+        self.assertIn('00:00:01.000 --> 00:00:09.500\n正常片段', vtt)
+        self.assertIn('00:00:08.000 --> 00:00:10.000\n尾段超出总时长', vtt)
+        self.assertNotIn('总时长外幻觉', vtt)
+        self.assertNotIn('00:00:00.000 --> 00:00:02.500', vtt)

@@ -258,7 +258,7 @@ def transcribe(video_path: str, output_path: str, device: str, gpu_index: int,
         start = time.time()
 
         language = normalize_language(language)
-        segments, info = model.transcribe(video_path, language=language, beam_size=5)
+        segments, info = model.transcribe(video_path, language=language, beam_size=5, vad_filter=True)
         detected_language = getattr(info, 'language', None)
         language_probability = getattr(info, 'language_probability', None)
         if detected_language:
@@ -267,12 +267,25 @@ def transcribe(video_path: str, output_path: str, device: str, gpu_index: int,
             else:
                 print(f"   检测语言: {detected_language}（置信度 {language_probability:.1%}）")
 
-        # 写入 VTT 文件
+        # 写入 VTT 文件；Whisper 按 30 秒补零窗口解码时末段可能越过音频总时长，须按音频时长收敛。
+        duration = getattr(info, 'duration', None)
+        has_duration = isinstance(duration, (int, float)) and not isinstance(duration, bool) and duration > 0
         with open(output_path, 'w', encoding='utf-8') as f:
             f.write('WEBVTT\n\n')
             for seg in segments:
-                f.write(f'{vtt_time(seg.start)} --> {vtt_time(seg.end)}\n')
-                f.write(f'{seg.text.strip()}\n\n')
+                text = seg.text.strip()
+                if not text:
+                    continue
+                start = max(0.0, seg.start)
+                end = seg.end
+                if has_duration:
+                    if start >= duration:
+                        continue
+                    end = min(end, duration)
+                if end < start:
+                    continue
+                f.write(f'{vtt_time(start)} --> {vtt_time(end)}\n')
+                f.write(f'{text}\n\n')
 
         if transcript_report is not None:
             Path(transcript_report).write_text(json.dumps({

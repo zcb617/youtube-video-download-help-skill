@@ -41,7 +41,8 @@ class WhisperModel:
         assert compute_type == ('int8' if device == 'cpu' else 'float16')
         Path('selected.json').write_text(json.dumps([device, os.getenv('CUDA_VISIBLE_DEVICES')]))
 
-    def transcribe(self, path, language, beam_size):
+    def transcribe(self, path, language, beam_size, vad_filter=False):
+        assert vad_filter is True
         def segments():
             yield SimpleNamespace(start=0.2, end=1.6, text='test speech')
             if os.getenv('FIXTURE_INTERRUPTED'):

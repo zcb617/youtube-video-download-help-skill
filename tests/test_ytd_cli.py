@@ -473,8 +473,9 @@ class WhisperModel:
             import sys
             assert '--cpu' not in sys.argv
             assert os.environ['CUDA_VISIBLE_DEVICES'] == os.environ['TEST_EXPLICIT_GPU']
-    def transcribe(self, path, language, beam_size):
+    def transcribe(self, path, language, beam_size, vad_filter=False):
         assert language is None, '不受 WHISPER_LANGUAGE 影响'
+        assert vad_filter is True
         return [SimpleNamespace(start=0.25, end=4, text='这是原创音频测试。')], SimpleNamespace(
             language=os.getenv('TEST_LANGUAGE', 'zh'), duration=4)
 ''', encoding='utf-8')
@@ -582,7 +583,7 @@ class WhisperModel:
         assert local_files_only and device == 'cpu'
         self.model = Path(path).name
 
-    def transcribe(self, path, language, beam_size):
+    def transcribe(self, path, language, beam_size, vad_filter=False):
         text = self.model + ':' + str(language)
         return [SimpleNamespace(start=0., end=1., text=text)], SimpleNamespace()
 ''')
@@ -708,7 +709,7 @@ class WhisperModel:
     def __init__(self, path, device, local_files_only, compute_type):
         assert local_files_only and device == 'cpu'
 
-    def transcribe(self, path, language, beam_size):
+    def transcribe(self, path, language, beam_size, vad_filter=False):
         assert language == 'en'
         return [SimpleNamespace(start=0., end=1.5, text='Hello')], SimpleNamespace()
 ''')
@@ -736,7 +737,7 @@ class WhisperModel:
     def __init__(self, path, device, local_files_only, compute_type):
         assert local_files_only and Path(path).name == 'faster-whisper-base'
 
-    def transcribe(self, path, language, beam_size):
+    def transcribe(self, path, language, beam_size, vad_filter=False):
         return [SimpleNamespace(start=0., end=1., text='cached')], SimpleNamespace()
 ''')
         folder = self.cwd / 'ms/models/Systran/faster-whisper-base'
