@@ -218,7 +218,7 @@ else:
         self.assertIsNone(cookie())
         self.assertIn('仅支持', self.invoke('info', forged, '--cookies', 'env B.txt', '--json', status=2))
         prior = (self.cwd / 'observed.json').read_bytes()
-        self.assertIn('暂不支持 --transcript-only',
+        self.assertIn('文件不存在',
                       self.invoke('download', BILI_VIDEO, '--transcript-only', '--json', status=2))
         self.assertEqual((self.cwd / 'observed.json').read_bytes(), prior)
 
@@ -341,6 +341,99 @@ print(json.dumps({'channel_id': 'UC' + 'a' * 22, 'channel': '示例频道', 'des
         error = self.invoke('download', VIDEO + '?failure', '--json', status=1)
         self.assertIn('failed', error)
         self.assertNotIn('secret', error + self.logs)
+
+    def test_bilibili_transcript_only_files_identity_and_audio_safety(self):
+        temp = self.cwd / 'temp'
+        temp.mkdir()
+        self.env.update(TMPDIR=str(temp), PO_TOKEN_ENABLED='true', TEST_STAGE_LOG=str(self.cwd / 'stages'))
+        (self.cwd / 'av.py').write_text('''from types import SimpleNamespace
+class FFmpegError(Exception): pass
+class open:
+    def __init__(self, path, *, options):
+        assert options['protocol_whitelist'] == 'file'
+        self.duration = 3000000
+        self.streams = [SimpleNamespace(type='audio')]
+    def __enter__(self): return self
+    def __exit__(self, *args): pass
+''')
+        self.executable('yt-dlp', '''import json, os, sys
+from pathlib import Path
+args = sys.argv[1:]
+assert '--ignore-config' in args
+assert '--extractor-args' not in args and '--js-runtimes' not in args
+mode = os.getenv('TEST_BILI_MODE', 'manual')
+if '--simulate' in args:
+    assert '--use-extractors' in args
+    if '--flat-playlist' in args:
+        entries = [] if args[args.index('--playlist-items') + 1] != '2' else [
+            {'url': 'https://www.bilibili.com/video/BV1aa111a1aa?p=2'}]
+        print(json.dumps({'_type': 'playlist', 'id': 'BV1aa111a1aa', 'entries': entries}))
+        sys.exit()
+    assert '--write-subs' in args and '--no-playlist' in args
+    p = 2 if args[-1].endswith('?p=2') else 1
+    language = 'ai-zh' if mode == 'automatic' else 'zh-CN'
+    subtitles = {language: [{'ext': 'srt', 'data': '1\\n00:00:00,100 --> 00:00:02,000\\n原创技术测试。\\n'}]}
+    if mode in ('audio', 'no_audio'):
+        subtitles = {'danmaku': [{'ext': 'xml', 'url': 'https://comment.bilibili.com/1.xml'}]}
+    formats = [{'format_id': 'mixed', 'url': 'https://example.invalid/video', 'ext': 'mp4',
+                'vcodec': 'h264', 'acodec': 'aac'}]
+    if mode == 'audio':
+        formats.append({'format_id': 'audio', 'url': 'https://example.invalid/audio', 'ext': 'm4a',
+                        'vcodec': 'none', 'acodec': 'aac'})
+    print(json.dumps({'id': 'BV1aa111a1aa_p' + str(p), 'title': 'B站技术样片', 'duration': 3,
+                     'uploader': '样片 UP', 'uploader_id': '123', 'extractor_key': 'BiliBili',
+                     'timestamp': 1577923200, 'formats': formats, 'subtitles': subtitles,
+                     '_old_archive_ids': ['bilibili 12_part' + str(p)]}))
+    stage = 'metadata'
+else:
+    payload = json.load(sys.stdin)
+    assert 'webpage_url' not in payload and 'url' not in payload
+    if '--skip-download' in args:
+        assert 'formats' not in payload
+        entry = payload['subtitles']['original'][0]
+        target = args[args.index('-o') + 1].replace('%(ext)s', 'original.srt')
+        Path(target).write_text(entry['data'], encoding='utf-8')
+        stage = 'subtitle'
+    else:
+        assert len(payload['formats']) == 1 and payload['formats'][0]['vcodec'] == 'none'
+        assert payload['formats'][0]['acodec'] == 'aac'
+        assert args[args.index('--format') + 1] == 'bestaudio[vcodec=none][acodec!=none]'
+        Path('audio.m4a').write_bytes(b'audio fixture')
+        stage = 'audio'
+with open(os.environ['TEST_STAGE_LOG'], 'a') as log:
+    log.write(stage + '\\n')
+''')
+        args = ('download', BILI_VIDEO, '--transcript-only', '--json')
+        for mode, expected_source in [('manual', 'manual'), ('automatic', 'automatic')]:
+            self.env['TEST_BILI_MODE'] = mode
+            result = self.invoke(*args, '-o', mode, '--model-path', 'missing-model', '--gpu')
+            self.assertEqual(result['source'], expected_source)
+            self.assertEqual(result['videoId'], BILI_BV)
+            self.assertEqual(result['channelId'], '123')
+            self.assertTrue(result['url'].endswith('?p=1'))
+            txt, structured = Path(result['transcript_path']), Path(result['transcript_json_path'])
+            self.assertEqual(txt.read_text(), result['text'])
+            self.assertEqual(json.loads(structured.read_text()), result)
+            self.assertEqual(set(txt.parent.iterdir()), {txt, structured})
+        self.assertEqual((self.cwd / 'stages').read_text().splitlines(), ['metadata', 'subtitle'] * 2)
+        result = self.invoke('download', BILI_VIDEO + '?p=2', '--transcript-only', '-o', 'manual', '--json')
+        self.assertEqual(result['videoId'], BILI_BV + '_p2')
+        self.assertTrue(Path(result['transcript_path']).name.startswith(BILI_BV + '_p2_'))
+        self.assertIn('已有', self.invoke(*args, '-o', 'manual', status=1))
+        self.assertIn('超出范围', self.invoke('download', BILI_VIDEO + '?p=9', '--transcript-only', '--json', status=2))
+        self.env['TEST_BILI_MODE'] = 'no_audio'
+        self.assertIn('纯音频', self.invoke(*args, '-o', 'no-audio', status=1))
+        self.assertNotIn('audio', (self.cwd / 'stages').read_text().splitlines())
+        self.env['TEST_BILI_MODE'] = 'audio'
+        self.assertIn('本地模型缺失', self.invoke(*args, '-o', 'no-model', '--model-path', 'missing-model', status=3))
+        self.assertEqual((self.cwd / 'stages').read_text().splitlines()[-2:], ['metadata', 'audio'])
+        self.assertEqual(list(temp.iterdir()), [])
+        for directory in ('no-model', 'no-audio'):
+            self.assertFalse((self.cwd / directory).exists())
+        for url in (BILI_SPACE, 'https://space.bilibili.com/123/lists/456?type=series', BILI_VIDEO + '?p=0'):
+            self.invoke('download', url, '--transcript-only', '--json', status=2)
+        for flags in (['--language', 'zh'], ['--source', 'modelscope']):
+            self.invoke(*args, *flags, status=2)
 
     def test_transcript_only_returns_full_text_timing_and_files_without_video(self):
         self.env.update(AUTO_TRANSCRIBE='true', WHISPER_MODEL='missing-model')
@@ -515,6 +608,13 @@ class WhisperModel:
 
     @unittest.skipUnless(os.name == 'posix', '需要 POSIX 进程信号')
     def test_transcript_cli_termination_cleans_task_and_returns_json(self):
+        self._check_transcript_cli_termination(VIDEO, signal.SIGTERM)
+
+    @unittest.skipUnless(os.name == 'posix', '需要 POSIX 进程信号')
+    def test_bilibili_transcript_cli_termination_cleans_task_and_returns_json(self):
+        self._check_transcript_cli_termination(BILI_VIDEO, signal.SIGINT)
+
+    def _check_transcript_cli_termination(self, url, signum):
         work = self.cwd / 'temp'
         work.mkdir()
         self.env['TMPDIR'] = str(work)
@@ -523,7 +623,7 @@ from pathlib import Path
 Path('pending.part').touch()
 time.sleep(30)
 ''')
-        args = ['ytd', 'download', VIDEO, '--transcript-only', '--no-po-token', '--json', '-o', 'cancelled']
+        args = ['ytd', 'download', url, '--transcript-only', '--no-po-token', '--json', '-o', 'cancelled']
         with subprocess.Popen(args, cwd=self.cwd, env=self.env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                               text=True) as process:
             try:
@@ -531,7 +631,7 @@ time.sleep(30)
                 while not list(work.glob('*/pending.part')):
                     self.assertLess(time.monotonic(), deadline)
                     time.sleep(0.01)
-                process.send_signal(signal.SIGTERM)
+                process.send_signal(signum)
                 stdout, stderr = process.communicate(timeout=5)
                 self.assertEqual(process.returncode, 130, stdout + stderr)
                 error = json.loads(stdout)['error']

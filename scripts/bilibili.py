@@ -292,8 +292,12 @@ VTT_TIME = r'(?:\d{2,}:)?[0-5]\d:[0-5]\d\.\d{3}'
 
 def subtitle_vtt(source):
     """验证至少有一条可用字幕；转换 SRT 时只改时间行，不改字幕文本。"""
-    data = source.read_text(encoding='utf-8-sig').strip('\n')
-    is_vtt = source.suffix == '.vtt'
+    return subtitle_text_vtt(source.read_text(encoding='utf-8-sig'), is_vtt=source.suffix == '.vtt')
+
+
+def subtitle_text_vtt(data, *, is_vtt):
+    """给文件转换和仅逐字稿下载共用同一套格式校验。"""
+    data = data.replace('\r\n', '\n').strip('\n')
     blocks = re.split(r'\n[ \t]*\n', data)
     if is_vtt and not re.match(r'^WEBVTT(?:$|[ \t\n])', blocks.pop(0)):
         raise ValueError('无效的 VTT 文件头')

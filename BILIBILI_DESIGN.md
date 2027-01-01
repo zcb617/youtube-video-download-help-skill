@@ -1,14 +1,14 @@
 # ytd 接入 B 站设计方案
 
-状态：设计稿，尚未实施。本文中的命令示例和验收标准描述目标行为，不代表当前版本已支持。
+状态：阶段一、二已实现；阶段三的单视频 `--transcript-only` 已实现，待用户验收。弹幕导出、整套分 P/合集批量下载仍未实施。本次不改变版本号或发布。
 
 ## 1. 目标与现状
 
 沿用 `info`、`download`、`channel`、`list`，根据网址自动识别平台。不增加 `ytd bilibili` 子命令或 `--platform` 参数，也不另写下载器。对调用方而言，换一个网址即可沿用原来的命令、参数和结果字段。
 
-现状依据：本机 `yt-dlp 2026.12.12` 已包含 B 站视频、UP 主投稿、合集和系列解析器。现有 `./ytd info` 已实测取得 `BV1xx411c7mD` 的标题和时长；底层模拟下载也解析过 1080P 格式。尚未验证完整文件下载、登录后字幕、UP 主资料和列表。可解析某个画质不等于所有账号、视频都能下载该画质。
+现有实现：`bilibili.py` 负责资源、安全短链、身份和公开图片校验，`download_video.py` 提供视频、分 P、资料与列表；平台凭证互相隔离。阶段三新增 `bilibili_transcript.py`，复用 YouTube 逐字稿的受控下载、临时目录、信号取消及本地 Whisper 流程，不重复实现下载器。
 
-当前缺口：`scripts/download_video.py` 只对 YouTube 请求和查找字幕、传入登录凭证；`scripts/ytd_cli.py` 拒绝其他站点的 `--cookies`，列表和频道也限定为 YouTube。B 站解析器提供的普通字幕为 SRT，部分需登录；现有字幕分析和截取流程以 VTT 为输入。
+B 站解析器只有在请求字幕时才查询列表，实际 SRT 常以内联 `data` 返回；仅查询普通元数据会漏掉已有字幕。逐字稿查询启用字幕但保持 `--simulate`；字幕提取失败时重新取得不带字幕的单视频元数据，确认身份后尝试纯音频，不把登录限制误判为永久无字幕。
 
 ## 2. 命令和网址
 
@@ -19,6 +19,7 @@ SPACE='https://space.bilibili.com/123456'
 ytd info "$VIDEO" --json
 ytd download "$VIDEO" -o ./downloads
 ytd download "$VIDEO" --cookies ./bilibili.txt --auto-transcribe --gpu
+ytd download "$VIDEO" --transcript-only -m base --cpu -o ./notes --json
 ytd download 'https://www.bilibili.com/video/BVxxxxxxxxxx/?p=2' --no-subtitles
 ytd channel "$SPACE" --json
 ytd list "$SPACE" --limit 20 --json
@@ -46,7 +47,7 @@ ytd list "$SPACE" --limit 20 --json
 | `--no-subtitles` | 只下载视频，不取、不生成、不返回字幕 |
 | `--no-transcribe` | 获取平台字幕，没有则只保留视频 |
 | `--auto-transcribe` | 仅在视频已下载且没有可用字幕时调用现有语音识别流程，支持 `--gpu`、`--cpu` 和本地模型等现有参数 |
-| `--transcript-only` | 首期仍仅支持 YouTube；B 站明确报不支持，不下载视频或音频 |
+| `--transcript-only` | 已支持 B 站单视频：有效平台字幕直接交付，否则仅下载一条确认的纯音频并本地转写，绝不下载视频画面；只用本地模型、不自动安装 |
 
 字幕处理顺序：
 
@@ -91,9 +92,21 @@ cookies = bilibili.txt
 |---|---|---|
 | 一：单视频闭环 | 平台和资源识别、分 P、短链、独立凭证、信息查询、下载、字幕转换、缺字幕转写 | `scripts/utils.py`、`scripts/ytd_cli.py`、`scripts/download_video.py`，新增 `scripts/bilibili.py` 存放 B 站特有逻辑 |
 | 二：UP 主与合集 | 验证真实返回字段和网址形式，适配 `channel`、`list`，拆除这两条命令中写死的 YouTube 网址拼接 | `scripts/bilibili.py`、`scripts/download_video.py`、`scripts/ytd_cli.py` |
-| 三：后续按需评估 | `--transcript-only` 原语言逐字稿、弹幕单独导出、批量下载分 P 或合集 | 不作为前两阶段交付条件 |
+| 三：单视频逐字稿 | 已实现 `--transcript-only`；字幕优先，纯音频校验后本地转写，统一 TXT/JSON 与退出码 | `scripts/bilibili_transcript.py`、`scripts/youtube_transcript.py`、`scripts/whisper_gpu.py`、CLI 与测试；弹幕导出和批量下载不在本次范围 |
 
 每阶段同步更新中文命令帮助、`YTD_AI.md`、`README.zh-CN.md` 及对应测试。复用现有 yt-dlp 和 FFmpeg，不改 C++ 启动器、安装流程和业务入口依赖检查规则。新增脚本需验证已进入安装包。
+
+### 阶段三接口与边界
+
+- 支持现有 BV/av、`?p=N`、安全分享短链；空间/合集/系列及非法、越界分 P 返回退出码 2。多 P 校验与普通下载共用逻辑，绝不偷偷改取第 1 P。
+- 字幕优先中文、其次英文，同语言人工优先；支持内联或远程 SRT/VTT/JSON。弹幕、空文件、仅文件头、空正文、无效或越界时间轴均不能阻止纯音频兜底。有有效字幕时不下载音视频、不加载模型、不探测显卡。
+- 只向下载器提交一条已确认 `vcodec=none` 且有音频编码的直连格式，不传网页或视频格式，不重新提取媒体。下载失败或不完整即报错；本地校验单音轨和时长后调用原有 Whisper，保留 VAD、尾部漏人声检查与时间戳收敛。
+- 支持 `-o`、`-m/--model`、`--model-path`、`--cpu`、`--gpu`、`--min-memory`、`--local-only`、`--cookies`、`--json`。默认只用本地模型，不下载模型、不自动装软件；拒绝 `--language`、`--source`。凭证优先级和平台隔离与前述一致。
+- 输出 `text`、`segments[{text,startMs,endMs}]`、`language`、`source=manual/automatic/whisper`、`transcript_path`、`transcript_json_path` 及视频/UP 主信息。UP 主 `channelId` 是数字 UID 字符串；缺失的可选字段为 `null`，不补零，封面走 `image_url` 校验。
+- 第 1 P 的 `videoId` 与文件主体为 `<BV号>`，第 N P（N>1）为 `<BV号>_p<N>`；av 入口也转换为确认过的实际 BV 号。规范 `url` 始终保留实际 `?p=N`。TXT/JSON 用 UTF-8、不覆盖同名文件，JSON 文件等于成功外层的 `data`。
+- 沿用退出码 0/1/2/3/130 和统一 JSON；错误细节如 `no_audio_only`、`audio_incomplete`、`transcription_failed`、`transcription_incomplete`、`model_unavailable`、`dependency_unavailable`、`metadata_restricted`。日志、错误、结果不回显凭证或签名媒体直链。
+- 临时字幕/音频放在独立任务目录，成功、失败、SIGINT/SIGTERM 均清理；强制终止留下的同用户失活任务在后续执行时回收。产物写入也使用独立暂存目录，避免竞争覆盖。
+- Linux 安装包通过 CMake 的 `scripts/*.py` 收集新增模块，DEB/TAR.GZ 共用此安装布局；未修改启动器、安装依赖策略、版本号或发布规则。实测和测试证据见 `BILIBILI_TRANSCRIPT_VALIDATION.md`。
 
 ## 7. 验收清单
 

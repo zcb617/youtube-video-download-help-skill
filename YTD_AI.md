@@ -15,7 +15,7 @@
 | 只要视频，不要字幕 | `ytd download --no-subtitles` | `data.video_path` |
 | 已有 X 媒体直链，明确要求按工作台的大小和来源限制下载 | `ytd download-x` | `data.video_path`、`data.file_size`；普通 X 帖子仍用 `download` |
 | 要视频和平台现有字幕，不做识别 | `ytd download --no-transcribe` | `data.subtitle_path` 可能为 `null` |
-| 只要 YouTube 原语言逐字稿，不要画面 | `ytd download --transcript-only` | `data.text`、`data.segments`、`data.source`，同时生成 TXT 和 JSON 文件 |
+| 只要 YouTube 或 B 站单视频逐字稿，不要画面 | `ytd download --transcript-only` | `data.text`、`data.segments`、`data.source`，同时生成 TXT 和 JSON 文件 |
 | 要视频，没有字幕时才识别语音 | `ytd download --auto-transcribe` | 可加 `--local-only` 禁止下载模型 |
 | 本地音频或视频转字幕、强制重新识别 | `ytd transcribe` | 生成 VTT，不依赖平台字幕 |
 | 截取本地视频的一段 | `ytd clip` | 新视频的 `data.video_path` |
@@ -88,7 +88,7 @@ ytd version --json
 
 ### YouTube 和 B 站登录凭证（Cookies）
 
-`info`、`channel`、`list`、`download` 可传 `--cookies FILE`（浏览器导出的 Netscape 文本文件）。YouTube 的 `--transcript-only` 也可使用。长期使用可在 `~/.config/ytd/config.ini`（如设置了绝对路径 `XDG_CONFIG_HOME`，则为其下的 `ytd/config.ini`）中保留原配置并添加：
+`info`、`channel`、`list`、`download` 可传 `--cookies FILE`（浏览器导出的 Netscape 文本文件）。两平台的 `--transcript-only` 也可使用，并遵守相同的凭证优先级与平台隔离。长期使用可在 `~/.config/ytd/config.ini`（如设置了绝对路径 `XDG_CONFIG_HOME`，则为其下的 `ytd/config.ini`）中保留原配置并添加：
 
 ```ini
 [youtube]
@@ -154,7 +154,7 @@ ytd download "$URL" --transcript-only -o ./notes --json
 | `--no-subtitles` | 只下载视频，不获取、不生成、不返回已有字幕 |
 | `--no-transcribe`，别名 `--no-auto-transcribe` | 尝试获取平台字幕，不因缺少字幕而识别语音 |
 | `--auto-transcribe` | 没有取得字幕时才转写；允许按需下载缺失的模型，不自动安装缺失的转写软件 |
-| `--transcript-only` | 只取 YouTube 普通视频的原语言逐字稿，不下载画面；此模式的参数和返回值见下文 |
+| `--transcript-only` | 只取 YouTube 普通视频或 B 站单视频逐字稿，不下载画面；此模式的参数和返回值见下文 |
 
 - 明确指定的策略优先于 `AUTO_TRANSCRIBE`。为避免受机器配置影响，按用户要求显式选择策略。
 - 普通视频下载只有启用自动转写后才能使用 `-m` / `--model`、`--model-path`、`-l` / `--language`、`--cpu`、`-g` / `--gpu`、`--min-memory`、`--local-only`、`--source`。`--source` 不能与 `--local-only` 或 `--model-path` 同用。取得已有字幕时不做转写，不探测显卡。
@@ -168,13 +168,16 @@ ytd download "$URL" --transcript-only -o ./notes --json
 ```bash
 ytd download "$URL" --transcript-only --model base -o ./notes --json
 ytd download "$URL" --transcript-only --gpu --json
+ytd download "https://www.bilibili.com/video/BV1xa4y1D746?p=1" --transcript-only -m base --cpu -o ./notes --json
 ```
 
-- 只接受单个 YouTube 普通视频（如 `/watch?v=…`、`youtu.be/…`、`/embed/…`）。校验视频 ID、由平台返回的频道和视频类型。不支持 Shorts、直播、回放、频道或播放列表。网址里的播放起止参数不裁切逐字稿。旧工作台接口仍需传入并核对 `videoId` 和 `channelId`，不使用这里的 CLI 返回格式。
-- 依次尝试原语言人工字幕、原语言自动字幕；不使用机器翻译字幕。已有可用字幕时不下载音视频，也不准备模型。只有两者都不可用才尝试下载确认过的原声纯音频直连流，验证下载及解码结果后转写；无可用纯音频直接报错，不改下画面、混合流或配音。
+- YouTube 只接受单个普通视频（如 `/watch?v=…`、`youtu.be/…`、`/embed/…`）。校验视频 ID、由平台返回的频道和视频类型。不支持 Shorts、直播、回放、频道或播放列表。网址里的播放起止参数不裁切逐字稿。旧工作台接口仍需传入并核对 `videoId` 和 `channelId`，不使用这里的 CLI 返回格式。
+- B 站接受 `/video/BV…`、`/video/av…`、指定 `?p=N` 及安全解析的 `b23.tv` 单视频短链；不指定时取第 1 P，非法或越界分 P 返回参数错误（退出码 2），不回退第 1 P。拒绝空间、合集、系列，不展开列表。先确认稿件、分 P 与 UP 主身份，再选择字幕或纯音频；不使用 YouTube PO Token。
+- B 站先取中文字幕、其次英文，同语言人工优先于 `ai-` 或自动字幕；弹幕 `danmaku` 永不算字幕。读取实际 SRT/VTT/JSON（包括解析器内联 SRT），空正文、仅文件头、无效时间轴或超出视频时长均不判成功。无字幕、需登录、下载/解析失败时，仅下载一条确认无视频轨、有音频轨的纯音频直连流；校验单轨和时长后复用本地 Whisper、VAD 静音过滤、时间戳收敛与尾部漏人声检查，绝不退回混合流或先下整段视频。
+- YouTube 依次尝试原语言人工字幕、原语言自动字幕；不使用机器翻译字幕。已有可用字幕时不下载音视频，也不准备模型。只有两者都不可用才尝试下载确认过的原声纯音频直连流，验证下载及解码结果后转写；无可用纯音频直接报错，不改下画面、混合流或配音。
 - **不自动下载模型、不安装转写组件。** 如需转写，可用 `-m` / `--model`、`--model-path`、`--cpu`、`--gpu`、`--min-memory`；不必加 `--local-only`，加上也仍只用本地。找不到模型时返回退出码 `3`。获得授权后可先运行 `ytd setup --model base --yes`，再用 `--model base` 重试。识别语言始终自动判断，不受 `WHISPER_LANGUAGE` 影响；不接受 `--language` 或 `--source`。
 - `data.text` 是未截断的全文。`data.segments` 是原顺序的分段，含 `text`、`startMs`、`endMs`（毫秒）；平台未提供的时间可为 `null`，不补造。个别原始字幕段还有 `append` 或 `offsets`（分段内的字词偏移）。`data.language` 是语言代码，`data.source` 为 `manual`（人工）、`automatic`（平台自动）或 `whisper`（本地转写）。
-- 视频信息包含 `videoId`、`channelId`、`channelName`、`title`、`url`、`observedMs`；平台提供时另有 `publishedMs`、`publishedDate`、`durationSeconds`、播放/点赞/评论数及 `thumbnailUrl`。未提供的字段不当作 0。
+- 视频信息包含 `videoId`、`channelId`、`channelName`、`title`、`url`、`observedMs`；平台提供时另有 `publishedMs`、`publishedDate`、`durationSeconds`、播放/点赞/评论数及 `thumbnailUrl`。未提供的字段不当作 0。B 站可选字段缺失时为 `null`，`channelId` 为 UP 主数字 UID 字符串，`thumbnailUrl` 仅接受校验过的公开图片网址；`url` 保留实际 `?p=N`。第 1 P 的 `videoId`/输出文件主体为 `<BV号>`，第 N P（N>1）为 `<BV号>_p<N>`，av 入口也统一使用实际 BV 号。
 - `data.transcript_path`、`data.transcript_json_path` 是 UTF-8 全文 TXT 和结构化 JSON 的绝对路径，JSON 文件内容与 `data` 一致。文件写入 `-o DIR`（默认当前目录），不覆盖同名成果。可用 `--json` 在标准输出直接取得同一份完整数据。
 - 发现字幕损坏、纯音频时长异常、转写语言与已知原声不符或尾部疑似漏掉人声时，不把残缺结果当成成功。失败不会交付逐字稿，可从 `error.detail` 区分原因，例如 `no_audio_only`、`audio_incomplete`、`transcription_language_mismatch`。成功、失败或可处理的取消都会清理临时媒体；强制杀死进程留下的临时任务目录会在后续执行时尝试回收。字幕内容本身是否漏写了个别词句，无法仅凭字幕文件核实。
 
@@ -356,7 +359,7 @@ ytd subtitle burn clip.mp4 bilingual.srt -o final.mp4 --json
 
 ### 用户只要文字，不要成片
 
-已有 VTT/SRT 时直接读取正文并按需整理、翻译或总结；已有本地音视频可用 `transcribe`。只有 YouTube 普通视频网址时，优先用 `ytd download "$URL" --transcript-only --json`，不下载画面。它不是单独下载音频的命令，也不会保存平台原始字幕文件；如果其他来源需要下载整段视频，先让用户知情。
+已有 VTT/SRT 时直接读取正文并按需整理、翻译或总结；已有本地音视频可用 `transcribe`。只有 YouTube 普通视频或 B 站单视频网址时，优先用 `ytd download "$URL" --transcript-only --json`，不下载画面。它不是单独下载音频的命令，也不会保存平台原始字幕文件；如果其他来源需要下载整段视频，先让用户知情。
 
 ## 5. 影响调用的环境设置
 

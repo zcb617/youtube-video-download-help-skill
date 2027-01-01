@@ -220,11 +220,13 @@ def _bilibili_json(command, operation):
         raise RuntimeError(f'{operation}失败：yt-dlp 未返回有效 JSON') from None
 
 
-def _bilibili_video_info(resource, cookies_path):
+def _bilibili_part_resource(resource, cookies_path, query=None):
+    """共用分 P 边界校验；逐字稿入口可传入支持取消和超时的查询器。"""
+    query = query or _bilibili_json
     if resource.part > 1:
         # 不依赖 yt-dlp 对越界 p 的处理：某些客户端仍可能拿到默认 P 的播放数据。
         # 仅用平铺模式查看第 N 个分 P 的网址，不解析或下载整套，也不解析该 P 的媒体。
-        probe = _bilibili_json(_bilibili_command(
+        probe = query(_bilibili_command(
             resource.archive_url, ['--simulate', '--yes-playlist', '--flat-playlist',
                                    '--playlist-items', str(resource.part), '--ignore-no-formats-error',
                                    '--dump-single-json', '--no-warnings'], 'BiliBili', cookies_path),
@@ -242,6 +244,11 @@ def _bilibili_video_info(resource, cookies_path):
             raise RuntimeError('yt-dlp 未返回指定的 B 站分 P，拒绝继续')
         # av 和 BV 入口都用底层实际解析的 BV 号；防止分 P 校验和下载串到不同稿件。
         resource = target
+    return resource
+
+
+def _bilibili_video_info(resource, cookies_path):
+    resource = _bilibili_part_resource(resource, cookies_path)
     raw = _bilibili_json(build_info_command(resource.url, cookies_path=cookies_path), '获取 B 站视频信息')
     require_single_video_info(raw)
     archive = bilibili.video_identity(raw, resource)

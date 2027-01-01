@@ -13,6 +13,7 @@ import argparse
 import csv
 import subprocess
 import json
+import math
 from pathlib import Path
 from typing import Optional, Tuple, List
 
@@ -349,14 +350,22 @@ def build_parser() -> argparse.ArgumentParser:
     return parser
 
 
-def is_single_audio(path):
+def is_single_audio(path, expected_duration=None):
     import av
 
     try:
         # 拒绝播放清单等可再次访问外部文件或网址的输入，只检查本地音频容器。
         with av.open(path, options={'protocol_whitelist': 'file',
                                     'format_whitelist': 'matroska,webm,mov,mp4,m4a,3gp,3g2,mj2,ogg,mp3,wav'}) as container:
-            return len(container.streams) == 1 and container.streams[0].type == 'audio'
+            if len(container.streams) != 1 or container.streams[0].type != 'audio':
+                return False
+            if expected_duration is not None:
+                duration = container.duration
+                if duration is None or not math.isfinite(duration) or duration <= 0:
+                    return False
+                if abs(duration / 1_000_000 - expected_duration) > min(2, max(1, expected_duration / 100)):
+                    return False
+            return True
     except (ValueError, OSError, av.FFmpegError):
         return False
 

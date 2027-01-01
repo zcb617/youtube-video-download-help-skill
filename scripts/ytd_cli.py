@@ -147,13 +147,15 @@ def build_parser():
                 [f'download {video} -o ./videos', f'download {bili_video} --no-subtitles',
                  f'download {video} --auto-transcribe -m base -l en',
                  f'download {video} --transcript-only -o ./notes --json',
+                 f'download {bili_video} --transcript-only -m base --cpu --json',
                  f'download {video} --transcript-only --gpu',
                  f'download {video} --auto-transcribe --gpu 1 --min-memory 3072'],
                 '默认尝试获取 YouTube 和 B 站的中英文字幕，统一返回 VTT；其他网站默认只下载视频。\n'
                 'B 站可直接用 BV、av 或 b23.tv 分享网址；每次只下载指定分 P，弹幕不是字幕。\n'
                 '默认按最高 1080p 选择视频，可用 MAX_VIDEO_HEIGHT 设置高度上限。\n'
                 '四种模式只能选一种。普通下载默认不转写，可加 --auto-transcribe 或设置 AUTO_TRANSCRIBE=true。\n'
-                'YouTube 只要逐字稿时用 --transcript-only：依次尝试原语言人工字幕、自动字幕、原声音频转写；不下载画面。\n'
+                'YouTube 或 B 站只要逐字稿时用 --transcript-only：先取平台字幕，不可用时只下纯音频转写，绝不下载画面。\n'
+                'YouTube 优先原语言人工、自动字幕；B 站优先中文、其次英文，同语言人工优先，弹幕不算字幕。\n'
                 '逐字稿保存为 TXT 全文及带分段时间和视频信息的 JSON，不覆盖同名文件。\n'
                 '逐字稿转写只用本地模型，缺少模型请先运行 ytd setup --model MODEL --yes；不接受 --language 或 --source。\n'
                 '--source 不能与 --local-only 或 --model-path 同用。')
@@ -165,7 +167,7 @@ def build_parser():
     mode.add_argument('--no-transcribe', '--no-auto-transcribe', dest='auto_transcribe',
                       action='store_false', help='尝试获取已有字幕，但不转写')
     mode.add_argument('--no-subtitles', action='store_true', help='只下载视频，不获取或生成字幕')
-    mode.add_argument('--transcript-only', action='store_true', help='只取 YouTube 普通视频的原语言逐字稿，不下载画面')
+    mode.add_argument('--transcript-only', action='store_true', help='只取 YouTube 或 B 站单视频逐字稿，不下载画面')
     p.set_defaults(auto_transcribe=None)
     options = p.add_argument_group('转写选项（--transcript-only 仅用本地模型并自动识别语言）')
     transcription_options(options)
@@ -339,10 +341,16 @@ def validate_download_options(args):
         raise ValueError('--language 需要语言代码或 auto')
 
 
-def download_transcript(args, build_info_command, url):
-    video_id = video_id_from_url(url)
+def download_transcript(args, build_info_command, url, *, resource=None, cookies_path=''):
+    if resource:
+        import bilibili
+        bilibili.require_kind(resource, 'video')
+        video_id = (resource.key + (f'_p{resource.part}' if resource.part > 1 else '')
+                    if resource.key.startswith('BV') else None)
+    else:
+        video_id = video_id_from_url(url)
     output = args.output.expanduser().resolve()
-    paths = [output / f'{video_id}_transcript.{ext}' for ext in ('txt', 'json')]
+    paths = [output / f'{video_id}_transcript.{ext}' for ext in ('txt', 'json')] if video_id else []
     try:
         with cancellation_signals():
             if output.exists() and not output.is_dir():
@@ -350,12 +358,20 @@ def download_transcript(args, build_info_command, url):
             if any(os.path.lexists(path) for path in paths):
                 raise TranscriptError('output_exists', '保存目录已有同名逐字稿，请改用其他目录。')
             try:
-                result = fetch_transcript(video_id, build_info_command, local_only=True, cpu=args.cpu,
-                                          model=selected_model(args), gpu=args.gpu, min_memory=args.min_memory)
-            except (TranscriptError, DependencyError):
+                options = dict(local_only=True, cpu=args.cpu, model=selected_model(args),
+                               gpu=args.gpu, min_memory=args.min_memory)
+                if resource:
+                    from bilibili_transcript import fetch_transcript as fetch_bilibili_transcript
+                    result = fetch_bilibili_transcript(resource, build_info_command, cookies_path=cookies_path, **options)
+                else:
+                    result = fetch_transcript(video_id, build_info_command, **options)
+            except (TranscriptError, DependencyError, ValueError):
                 raise
             except Exception:
                 raise TranscriptError('transcript_failed', '处理逐字稿时发生本地错误。') from None
+            paths = [output / f'{result["videoId"]}_transcript.{ext}' for ext in ('txt', 'json')]
+            if any(os.path.lexists(path) for path in paths):
+                raise TranscriptError('output_exists', '保存目录已有同名逐字稿，请改用其他目录。')
             result.update(transcript_path=str(paths[0]), transcript_json_path=str(paths[1]))
             save_transcript(output, paths, result)
             return result
@@ -397,13 +413,12 @@ def remote(args):
         platform = 'bilibili'
     else:
         platform = 'youtube' if backend.is_youtube_url(url) else None
-    if args.command == 'download' and args.transcript_only and resource:
-        raise ValueError('B 站暂不支持 --transcript-only；目前此模式仅支持 YouTube 普通视频')
     if not platform and args.cookies is not None:
         raise ValueError('--cookies 仅支持 YouTube 或 B 站网址')
     cookies = platform_cookies(platform, args.cookies) if platform else ''
     if args.command == 'download' and args.transcript_only:
-        return download_transcript(args, partial(backend.build_info_command, no_po_token=args.no_po_token, cookies_path=cookies), url)
+        return download_transcript(args, partial(backend.build_info_command, no_po_token=args.no_po_token, cookies_path=cookies),
+                                   url, resource=resource, cookies_path=cookies)
     if args.command == 'channel':
         return backend.fetch_channel_info(url, ignore_config=True, cookies_path=cookies)
     if args.command == 'list':

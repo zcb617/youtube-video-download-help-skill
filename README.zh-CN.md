@@ -223,7 +223,7 @@ ytd transcribe input.mp4 --model base -o input.vtt
 - 普通视频下载返回 `video_path` 和首选 `subtitle_path`（绝对路径）。`--no-subtitles`、`--no-transcribe`、`--auto-transcribe`、`--transcript-only` 互斥，命令行优先于 `.env` 中的 `AUTO_TRANSCRIBE=true/false`。未配置时默认获取现有字幕、不转写，缺字幕返回 `null`。`--no-subtitles` 不下载字幕、不转写，也不返回之前留下的字幕。
 - `download-x` 是显式的 X 受限下载模式，只接受 `video.twimg.com` 的 HTTPS `.mp4` 或 `.webm` 文件直链，不跟随重定向。默认最多 32 MiB，`--max-bytes` 可调低；不使用代理、登录凭据，不下载字幕也不转写。成功返回 `video_path` 和 `file_size`，不会覆盖已有文件；失败清理临时文件。普通 `download` 和旧工作台调用不受影响。
 - YouTube 和 B 站会尝试获取中英文字幕（含平台自动生成的），统一返回 VTT。`--auto-transcribe` 在找不到字幕时才运行，对其他网站下载的视频也可启用。模型按 `--model` → `WHISPER_MODEL` → `large` 选择；本地缺失时自动下载，除非指定 `--local-only`。已下载的视频不会因转写失败而删除。
-- `--transcript-only` 只支持 YouTube 普通视频。优先取原语言人工字幕，再试原语言自动字幕；两者不可用才下载原声纯音频转写，不下载画面或配音。输出 TXT 全文及包含分段时间、语言、来源、视频信息的 JSON，不覆盖同名成果。转写只用本地模型；如果缺少所需模型，可先用 `ytd setup --model base --yes` 准备，再在逐字稿命令中加 `--model base`。
+- `--transcript-only` 支持 YouTube 普通视频和 B 站单视频（含指定分 P、BV/av 和安全解析的 b23.tv 短链）。YouTube 优先原语言人工、自动字幕；B 站优先中文、其次英文，同语言人工优先，弹幕不算字幕。字幕不可用才下载已确认的单轨纯音频转写，绝不下载画面或混合流。输出 TXT 全文及包含分段时间、语言、来源、视频信息的 JSON，不覆盖同名成果。转写只用本地模型；如果缺少所需模型，可先用 `ytd setup --model base --yes` 准备，再在逐字稿命令中加 `--model base`。
 - 转写组件缺失时返回退出码 3，不自动安装软件；可用 `ytd setup --model base --yes` 准备。自动转写和单独的 `ytd transcribe` 均支持 `--language zh`、`--cpu`，单独转写始终只用本地模型。想跳过平台字幕、强制重新识别时，先用 `--no-subtitles` 下载，再执行 `ytd transcribe`。
 - 剪辑和字幕提取均接受秒数或 `HH:MM:SS`，支持小数秒。提取时按片段起点重新计时。合并按顺序配对，条数不等时截断至较短一侧并发出警告。请使用新的输出文件名，已有目标文件可能被覆盖。
 - 任何命令都可加 `--json`。标准输出只有一个对象：成功为 `{"ok":true,"data":{...}}`，失败为 `{"ok":false,"error":{"code":"...","message":"..."}}`。日志在标准错误，调用方不要合并两路输出。退出码：`0` 成功、`1` 执行失败、`2` 参数错误、`3` 缺少依赖、`130` 逐字稿已取消。`doctor` 成功表示检查完成，按 `data.features` 判断具体功能，`setup` 的自动安装计划见 `data.plan`。
@@ -241,7 +241,7 @@ ytd list 'https://space.bilibili.com/1958703906/lists/547718?type=series' --limi
 ```
 
 - 视频默认取第 1 P；用带引号的 `…?p=2` 取第 2 P（需稿件确有该分 P）。无效或越界的分 P 报错，不回退；文件以实际 BV 号和分 P 区分。`b23.tv` 分享短链解析时不发送登录凭证，无法确认安全跳转目标时请贴完整网址。
-- 平台字幕优先中文，其次英文，同语言优先人工。弹幕不算字幕。B 站 SRT 转为 VTT 后可直接交给 `ytd subtitle analyze` 或 `ytd subtitle extract`。字幕缺失、需要登录或转换失败时会保留视频；需要本地识别再用 `--auto-transcribe`，例如加 `--gpu --local-only`。B 站不支持 `--transcript-only`。
+- 平台字幕优先中文，其次英文，同语言优先人工。弹幕不算字幕。B 站 SRT 转为 VTT 后可直接交给 `ytd subtitle analyze` 或 `ytd subtitle extract`。字幕缺失、需要登录或转换失败时会保留视频；需要本地识别再用 `--auto-transcribe`，例如加 `--gpu --local-only`。只要全文时用 `ytd download "B站视频网址" --transcript-only -m base -o ./notes --json`：平台字幕有效则不下载音视频、不加载模型或探测显卡；字幕不可用才仅下纯音频、校验轨道和时长并本地转写。此模式不自动下载模型或安装软件，不接受 `--language` 和 `--source`；缺本地模型返回退出码 3。第 1 P 的逐字稿 `videoId` 和文件主体为 `<BV号>`，第 N P（N>1）为 `<BV号>_p<N>`；规范网址保留 `?p=N`。未提供的可选信息返回 `null`，成功、失败和取消均清理临时音频/字幕，异常退出残留在下次任务时回收。
 - 投稿页、合集和系列只列出视频，不批量下载；访问失败不当作空列表。清晰度以当前账号能访问的格式为准。B 站短链解析和 UP 主公开资料查询仅支持 HTTP(S) 代理，视频和列表仍使用 yt-dlp 的代理设置。
 
 ### YouTube 和 B 站登录凭证（Cookies）

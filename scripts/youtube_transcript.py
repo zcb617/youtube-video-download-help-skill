@@ -132,7 +132,7 @@ def platform_error(stage, diagnostics):
     return error_type(f'{stage}_failed', f'{name}失败或结果不完整。')
 
 
-def metadata(build_info_command, url, directory):
+def metadata(build_info_command, url, directory, *, error_factory=None):
     command = build_info_command(url, ignore_config=True)
     command.remove('--no-warnings')  # 缺失字幕的访问告警必须保留给本入口判断。
     command[-1:-1] = ['--no-cache-dir', '--no-check-formats', '--ignore-no-formats-error',
@@ -143,7 +143,7 @@ def metadata(build_info_command, url, directory):
     if status:
         errors = re.findall(r'^ERROR:.*$', diagnostics, re.I | re.M)
         if not errors or not all(re.search(r'\b(?:subtitles?|captions?)\b', line, re.I) for line in errors):
-            raise platform_error('metadata', diagnostics)
+            raise (error_factory or platform_error)('metadata', diagnostics)
     try:
         info = json.loads(body)
     except ValueError:
@@ -335,7 +335,7 @@ def media_command(options, template):
             '--fragment-retries', '2', '-o', template, *options, '--load-info-json', '-']
 
 
-def download_caption(info, entry, options, directory):
+def download_caption(info, entry, options, directory, *, parser=None):
     # 只携带一条字幕，不传任何媒体格式或网页地址，失败不能重新提取页面。
     ext = entry['ext']
     data = {'id': info['id'], 'title': 'transcript', 'ext': ext,
@@ -353,7 +353,7 @@ def download_caption(info, entry, options, directory):
             raise platform_error('subtitle', diagnostics)
         try:
             body = path.read_text(encoding='utf-8-sig')
-            result = parse_json3(body) if ext == 'json3' else parse_vtt(body)
+            result = parser(body, ext) if parser else (parse_json3(body) if ext == 'json3' else parse_vtt(body))
             duration = info.get('duration')
             if number(duration) and any(value is not None and value > (duration + 2) * 1000
                                         for seg in result['segments'] for value in (seg['startMs'], seg['endMs'])):
@@ -455,6 +455,9 @@ def download_audio(info, formats, language, options, directory):
         command.extend(['--limit-rate', limit])
     status, _, diagnostics = run(command, directory, 'audio', 900, data=json.dumps(data))
     paths = list(directory.glob('audio.*'))
+    if (any(path.suffix in ('.part', '.ytdl') for path in paths)
+            or re.search(r'incomplete|skipping fragment', diagnostics, re.I)):
+        raise TranscriptError('audio_incomplete', '纯音频下载未完成，不能交付残缺逐字稿。')
     if (status or len(paths) != 1 or not paths[0].is_file() or not paths[0].stat().st_size
             or paths[0].suffix in ('.part', '.ytdl')
             or re.search(r'^ERROR:|incomplete|skipping fragment', diagnostics, re.I | re.M)):
