@@ -181,3 +181,205 @@ def test_unusable_subtitles_rejected(tmp_path, content):
     source.write_text(content)
     with pytest.raises(ValueError):
         bilibili.subtitle_vtt(source)
+
+
+def view_data(count=3):
+    return {'aid': 42, 'bvid': BV, 'videos': count, 'title': '稿件总标题',
+            'pages': [{'page': p, 'part': f'独立分集 {p}', 'duration': p * 10.5}
+                      for p in range(count, 0, -1)]}
+
+
+def test_parts_api_scopes_cookie_and_reuses_proxy(monkeypatch, tmp_path):
+    cookie = tmp_path / 'cookie.txt'
+    cookie.write_text('# Netscape HTTP Cookie File\n'
+                      '.bilibili.com\tTRUE\t/\tTRUE\t0\tSESSDATA\tFAKE\n'
+                      '.youtube.com\tTRUE\t/\tTRUE\t0\tSESSDATA\tNOT_FOR_BILI\n')
+    requests = []
+
+    def fake_build(proxy, redirect, cookies):
+        assert proxy.proxies == {'https': 'http://127.0.0.1:1234'}
+        assert isinstance(redirect, bilibili.NoRedirect)
+
+        class Opener:
+            def open(self, request, timeout):
+                cookies.cookiejar.add_cookie_header(request)
+                assert request.get_header('Cookie') == 'SESSDATA=FAKE'
+                assert request.full_url == 'https://api.bilibili.com/x/web-interface/view?aid=42'
+                assert timeout == bilibili.HTTP_TIMEOUT
+                requests.append(request.full_url)
+                return io.BytesIO(json.dumps({'code': 0, 'data': view_data()}).encode())
+
+        return Opener()
+
+    monkeypatch.setattr(bilibili, 'build_opener', fake_build)
+    target, parts = bilibili.fetch_parts(bilibili.parse_url('https://www.bilibili.com/video/av42?p=2'),
+                                         str(cookie), proxy='http://127.0.0.1:1234')
+    assert target.key == BV and target.part == 2
+    assert [p['part'] for p in parts] == [1, 2, 3]
+    assert [p['title'] for p in parts] == ['独立分集 1', '独立分集 2', '独立分集 3']
+    assert [p['duration'] for p in parts] == [10.5, 21, 31.5]
+    assert [p['url'] for p in parts] == [VIDEO + f'?p={p}' for p in (1, 2, 3)]
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize(('url', 'count', 'part'), [
+    (VIDEO, 1, 1), (VIDEO, 3, 1), (VIDEO + '?p=2', 3, 2),
+    ('https://www.bilibili.com/video/av42', 3, 1),
+    ('https://www.bilibili.com/video/av42?p=2', 3, 2), (SHORT, 3, 2),
+    (VIDEO + '?p=100', 100, 100),
+])
+def test_info_complete_parts_with_one_current_part_query(monkeypatch, url, count, part):
+    import download_video as backend
+    api_calls, tool_calls = [], []
+
+    def api(*args):
+        api_calls.append(args)
+        return view_data(count)
+
+    def metadata(command, operation):
+        tool_calls.append(command)
+        assert command[-1] == VIDEO + f'?p={part}'
+        assert '--simulate' in command and '--no-playlist' in command
+        assert '--flat-playlist' not in command
+        assert '--write-subs' not in command and '--write-thumbnail' not in command
+        assert command[command.index('--cookies') + 1] == 'fake-bili-cookie.txt'
+        return {'id': f'{BV}_p{part}', 'title': f'当前分 P {part}', 'duration': 12,
+                'webpage_url': 'must-be-normalized', 'uploader_id': '123'}
+
+    monkeypatch.setattr(bilibili, '_api_data', api)
+    monkeypatch.setattr(backend, '_bilibili_json', metadata)
+    monkeypatch.setattr(backend, 'configured_proxy', lambda: '')
+    if url == SHORT:
+        short_opener(monkeypatch, {SHORT: VIDEO + '?p=2'})
+    data = backend.fetch_video_info(url, cookies_path='fake-bili-cookie.txt')
+    assert data['part_count'] == len(data['parts']) == count
+    assert data['parts'] == [
+        {'part': p, 'title': f'独立分集 {p}', 'duration': p * 10.5, 'url': VIDEO + f'?p={p}'}
+        for p in range(1, count + 1)]
+    assert data['title'] == f'当前分 P {part}' and data['duration'] == 12
+    assert data['webpage_url'] == VIDEO + f'?p={part}'
+    assert data['channel_url'] == 'https://space.bilibili.com/123'
+    assert set(backend.VIDEO_INFO_FIELDS) <= data.keys()
+    assert len(api_calls) == len(tool_calls) == 1
+    assert api_calls[0][-2:] == ('fake-bili-cookie.txt', '')
+
+
+@pytest.mark.parametrize('url', [VIDEO + '?p=9999', 'https://www.bilibili.com/video/av42?p=9999'])
+def test_info_out_of_range_never_queries_default_part(monkeypatch, url):
+    import download_video as backend
+    monkeypatch.setattr(bilibili, '_api_data', lambda *args: view_data())
+    monkeypatch.setattr(backend, 'configured_proxy', lambda: '')
+    monkeypatch.setattr(backend, '_bilibili_json', lambda *args: pytest.fail('越界不得查询默认 P'))
+    with pytest.raises(ValueError, match='p=9999.*超出范围'):
+        backend.fetch_video_info(url, cookies_path='')
+
+
+@pytest.mark.parametrize('update', [
+    {'bvid': 'BV1bb222b2bb'}, {'bvid': 'invalid'}, {'aid': None},
+    {'videos': None}, {'videos': True}, {'videos': 0}, {'videos': 4},
+    {'pages': None}, {'pages': []}, {'pages': [None, {}, {}]},
+    {'pages': [{'page': 1}, {'page': 1}, {'page': 3}]},
+    {'pages': [{'page': True}, {'page': 2}, {'page': 3}]},
+    {'pages': [{'page': 0}, {'page': 2}, {'page': 3}]},
+    {'pages': [{'page': 1}, {'page': 2}, {'page': 4}]},
+    {'pages': [{'page': '1'}, {'page': 2}, {'page': 3}]},
+    {'pages': [{'page': 1, 'part': 123}, {'page': 2}, {'page': 3}]},
+    {'title': None, 'pages': [{'page': 1}, {'page': 2}, {'page': 3}]},
+])
+def test_parts_reject_malformed_or_incomplete_catalog(monkeypatch, update):
+    data = {**view_data(), **update}
+    monkeypatch.setattr(bilibili, '_api_data', lambda *args: data)
+    with pytest.raises(RuntimeError):
+        bilibili.fetch_parts(bilibili.parse_url(VIDEO))
+
+
+@pytest.mark.parametrize('payload', [None, [], 'invalid', 123])
+def test_parts_require_object(monkeypatch, payload):
+    monkeypatch.setattr(bilibili, '_api_data', lambda *args: payload)
+    with pytest.raises(RuntimeError, match='目录'):
+        bilibili.fetch_parts(bilibili.parse_url(VIDEO))
+
+
+@pytest.mark.parametrize('duration', [0, 12, 0.25])
+def test_parts_preserve_valid_non_negative_duration(monkeypatch, duration):
+    data = view_data(1)
+    data['pages'][0]['duration'] = duration
+    monkeypatch.setattr(bilibili, '_api_data', lambda *args: data)
+    _, parts = bilibili.fetch_parts(bilibili.parse_url(VIDEO))
+    assert parts[0]['duration'] == duration
+
+
+def test_parts_verify_av_identity(monkeypatch):
+    monkeypatch.setattr(bilibili, '_api_data', lambda *args: view_data())
+    with pytest.raises(RuntimeError, match='身份'):
+        bilibili.fetch_parts(bilibili.parse_url('https://www.bilibili.com/video/av43'))
+
+
+@pytest.mark.parametrize('duration', [None, -1, True, '12', float('nan'), float('inf')])
+@pytest.mark.parametrize('title', [None, '', '   '])
+def test_parts_title_fallback_and_unknown_duration(monkeypatch, title, duration):
+    data = view_data(1)
+    data['pages'][0].update(part=title, duration=duration)
+    monkeypatch.setattr(bilibili, '_api_data', lambda *args: data)
+    _, parts = bilibili.fetch_parts(bilibili.parse_url(VIDEO))
+    assert parts == [{'part': 1, 'title': '稿件总标题', 'duration': None, 'url': VIDEO + '?p=1'}]
+
+
+@pytest.mark.parametrize('payload', [
+    {'code': -101, 'message': 'SECRET'}, {'code': -352, 'message': 'SECRET'},
+    {'code': -404}, {'code': 0, 'data': None}, {'code': True, 'data': view_data()},
+    b'not-json', URLError('https://secret.invalid/?sign=SECRET'),
+])
+def test_parts_api_errors_are_sanitized(monkeypatch, payload):
+    class Opener:
+        def open(self, request, timeout):
+            if isinstance(payload, Exception):
+                raise payload
+            return io.BytesIO(payload if isinstance(payload, bytes) else json.dumps(payload).encode())
+
+    monkeypatch.setattr(bilibili, 'build_opener', lambda *args: Opener())
+    with pytest.raises(RuntimeError) as exc:
+        bilibili.fetch_parts(bilibili.parse_url(VIDEO))
+    assert 'SECRET' not in str(exc.value)
+
+
+def test_single_part_info_accepts_legacy_id_without_p_suffix(monkeypatch):
+    import download_video as backend
+    monkeypatch.setattr(bilibili, '_api_data', lambda *args: view_data(1))
+    monkeypatch.setattr(backend, 'configured_proxy', lambda: '')
+    monkeypatch.setattr(backend, '_bilibili_json', lambda *args: {'id': BV, 'title': '单 P'})
+    data = backend.fetch_video_info(VIDEO, cookies_path='')
+    assert data['part_count'] == len(data['parts']) == 1
+    assert data['id'] == BV and data['webpage_url'] == VIDEO + '?p=1'
+
+
+def test_info_rejects_mismatched_current_part(monkeypatch):
+    import download_video as backend
+    monkeypatch.setattr(bilibili, '_api_data', lambda *args: view_data())
+    monkeypatch.setattr(backend, 'configured_proxy', lambda: '')
+    monkeypatch.setattr(backend, '_bilibili_json', lambda *args: {'id': BV + '_p1'})
+    with pytest.raises(RuntimeError, match='稿件或分 P'):
+        backend.fetch_video_info(VIDEO + '?p=2', cookies_path='')
+
+
+@pytest.mark.parametrize('url', ['https://www.youtube.com/watch?v=Ckt1cj0xjRM',
+                                  'https://example.org/video'])
+def test_other_platform_info_adds_null_fields_only(monkeypatch, url):
+    import subprocess
+    import download_video as backend
+    raw = {key: f'value-{key}' for key in backend.VIDEO_INFO_FIELDS}
+    monkeypatch.setattr(backend, 'run_tool', lambda *a, **kw: subprocess.CompletedProcess([], 0, json.dumps(raw), ''))
+    monkeypatch.setattr(backend, 'check_po_token_server', lambda *args: False)
+    monkeypatch.setattr(bilibili, 'fetch_parts', lambda *args: pytest.fail('非 B 站不得查询目录'))
+    data = backend.fetch_video_info(url, cookies_path='')
+    assert data == {**raw, 'part_count': None, 'parts': None}
+
+
+@pytest.mark.parametrize('count', [None, 1, 3])
+def test_info_text_only_adds_multi_part_count(capsys, count):
+    import ytd_cli
+    ytd_cli.display({'id': BV, 'title': '当前分 P', 'duration': 12,
+                     'webpage_url': VIDEO + '?p=1', 'part_count': count})
+    output = capsys.readouterr().out
+    assert '当前分 P' in output and '时长（秒）：12' in output
+    assert ('分 P：共 3 集' in output) == (count == 3)

@@ -87,7 +87,7 @@ class NoRedirect(HTTPRedirectHandler):
 
 def _opener(proxy, *handlers):
     if proxy and urlsplit(proxy).scheme not in ('http', 'https'):
-        raise ValueError('B 站短链和 UP 主资料请求仅支持 HTTP(S) 代理；视频及列表仍支持 yt-dlp 代理')
+        raise ValueError('B 站短链、UP 主资料及 info 分 P 目录查询仅支持 HTTP(S) 代理；视频下载及列表仍支持 yt-dlp 代理')
     return build_opener(ProxyHandler({'https': proxy} if proxy else None), NoRedirect(), *handlers)
 
 
@@ -169,8 +169,8 @@ def _network_error(exc):
     return error_reason(str(exc), getattr(exc, 'code', None)) or '网络请求失败，请检查网络或代理'
 
 
-def fetch_profile(resource, cookies_path='', proxy=''):
-    """yt-dlp 的投稿解析器只确认投稿列表 ID，公开名片另行补足。"""
+def _cookie_opener(cookies_path, proxy):
+    """公开元数据请求共用平台 Cookie 加载和代理规则。"""
     handlers = []
     if cookies_path:
         jar = MozillaCookieJar(cookies_path)
@@ -185,22 +185,71 @@ def fetch_profile(resource, cookies_path='', proxy=''):
         except (LoadError, OSError, ValueError):
             raise RuntimeError('无法读取 B 站 Cookies 文件，请检查是否为有效的 Netscape 格式') from None
         handlers.append(HTTPCookieProcessor(jar))
-    opener = _opener(proxy, *handlers)
-    uid = resource.key
-    request = Request(f'https://api.bilibili.com/x/web-interface/card?mid={uid}&photo=true',
-                      headers={'User-Agent': 'Mozilla/5.0', 'Referer': f'https://{SPACE_HOST}/{uid}/'})
+    return _opener(proxy, *handlers)
+
+
+def _api_data(url, referer, operation, cookies_path, proxy):
+    opener = _cookie_opener(cookies_path, proxy)
+    request = Request(url, headers={'User-Agent': 'Mozilla/5.0', 'Referer': referer})
     try:
         with opener.open(request, timeout=HTTP_TIMEOUT) as response:
-            payload = json.loads(response.read(1024 * 1024))
+            payload = json.loads(response.read(4 * 1024 * 1024))
     except (URLError, OSError) as exc:
-        raise RuntimeError(f'查询 B 站 UP 主资料失败：{_network_error(exc)}') from None
+        raise RuntimeError(f'{operation}失败：{_network_error(exc)}') from None
     except ValueError:
-        raise RuntimeError('B 站未返回有效的公开资料，请稍后重试') from None
-    if not isinstance(payload, dict) or payload.get('code') != 0:
+        raise RuntimeError(f'{operation}失败：B 站未返回有效的公开资料，请稍后重试') from None
+    if not isinstance(payload, dict) or type(payload.get('code')) is not int or payload['code'] != 0:
         code = payload.get('code') if isinstance(payload, dict) else None
         reason = error_reason(code=code) or '平台未返回公开资料'
-        raise RuntimeError(f'查询 B 站 UP 主资料失败：{reason}')
-    data = payload.get('data')
+        raise RuntimeError(f'{operation}失败：{reason}')
+    return payload.get('data')
+
+
+def fetch_parts(resource, cookies_path='', proxy=''):
+    """一次 view 查询获取全目录并校验边界，不逐 P 请求或获取媒体文件。"""
+    query = f'bvid={resource.key}' if resource.key.startswith('BV') else f'aid={resource.key[2:]}'
+    data = _api_data(f'https://api.bilibili.com/x/web-interface/view?{query}',
+                     resource.archive_url, '查询 B 站分 P 目录', cookies_path, proxy)
+    if not isinstance(data, dict):
+        raise RuntimeError('B 站未返回有效的分 P 目录')
+    archive, aid = data.get('bvid'), data.get('aid')
+    if (not isinstance(archive, str) or not re.fullmatch(BV, archive)
+            or type(aid) is not int or aid <= 0
+            or (resource.key.startswith('BV') and archive != resource.key)
+            or (resource.key.startswith('av') and aid != int(resource.key[2:]))):
+        raise RuntimeError('B 站分 P 目录的稿件身份与请求不符')
+    count, pages = data.get('videos'), data.get('pages')
+    if type(count) is not int or count < 1 or not isinstance(pages, list) or len(pages) != count:
+        raise RuntimeError('B 站分 P 目录缺失或总数不一致')
+    parts = {}
+    for page in pages:
+        if not isinstance(page, dict):
+            raise RuntimeError('B 站返回了无效的分 P 目录条目')
+        number = page.get('page')
+        if type(number) is not int or not 1 <= number <= count or number in parts:
+            raise RuntimeError('B 站分 P 目录序号重复或不完整')
+        title = page.get('part')
+        if title is None or (isinstance(title, str) and not title.strip()):
+            title = data.get('title')
+        if not isinstance(title, str) or not title.strip():
+            raise RuntimeError('B 站未返回有效的分集标题或稿件标题')
+        duration = page.get('duration')
+        parts[number] = {
+            'part': number, 'title': title,
+            'duration': duration if type(duration) in (int, float) and 0 <= duration < math.inf else None,
+            'url': f'https://www.bilibili.com/video/{archive}?p={number}',
+        }
+    if resource.part > count:
+        raise ValueError(f'B 站分 P p={resource.part} 超出范围或不存在')
+    target = Resource('video', f'https://www.bilibili.com/video/{archive}?p={resource.part}', archive, resource.part)
+    return target, [parts[number] for number in range(1, count + 1)]
+
+
+def fetch_profile(resource, cookies_path='', proxy=''):
+    """yt-dlp 的投稿解析器只确认投稿列表 ID，公开名片另行补足。"""
+    uid = resource.key
+    data = _api_data(f'https://api.bilibili.com/x/web-interface/card?mid={uid}&photo=true',
+                     f'https://{SPACE_HOST}/{uid}/', '查询 B 站 UP 主资料', cookies_path, proxy)
     card = data.get('card') if isinstance(data, dict) else None
     if not isinstance(card, dict) or str(card.get('mid')) != uid or not optional_text(card.get('name')):
         raise RuntimeError('B 站未返回相符的用户编号和昵称，无法确认 UP 主身份')

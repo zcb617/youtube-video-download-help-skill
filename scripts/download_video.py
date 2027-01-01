@@ -247,13 +247,21 @@ def _bilibili_part_resource(resource, cookies_path, query=None):
     return resource
 
 
-def _bilibili_video_info(resource, cookies_path):
-    resource = _bilibili_part_resource(resource, cookies_path)
+def _bilibili_video_info(resource, cookies_path, *, include_parts=True):
+    # 目录仅用于 info；download 保留原查询路径，transcript 的边界校验也不变。
+    parts = None
+    if include_parts:
+        # 平铺列表缺少分集标题/时长；一次官方目录查询同时确认 BV、全部分 P 和边界。
+        resource, parts = bilibili.fetch_parts(resource, cookies_path, proxy=configured_proxy())
+    else:
+        resource = _bilibili_part_resource(resource, cookies_path)
     raw = _bilibili_json(build_info_command(resource.url, cookies_path=cookies_path), '获取 B 站视频信息')
     require_single_video_info(raw)
     archive = bilibili.video_identity(raw, resource)
     info = {field: raw.get(field) for field in VIDEO_INFO_FIELDS}
     info['webpage_url'] = f'https://www.bilibili.com/video/{archive}?p={resource.part}'
+    if parts is not None:
+        info.update(part_count=len(parts), parts=parts)
     info['thumbnail'] = bilibili.image_url(info['thumbnail'])
     info['thumbnails'] = bilibili.thumbnails(info['thumbnails'])
     uid = info['uploader_id']
@@ -320,7 +328,8 @@ def fetch_video_info(url: str, no_po_token: bool = False,
     except json.JSONDecodeError as exc:
         raise RuntimeError(f"yt-dlp 返回了无效 JSON: {exc}") from exc
     require_single_video_info(raw_info)
-    return {field: raw_info.get(field) for field in VIDEO_INFO_FIELDS}
+    return {**{field: raw_info.get(field) for field in VIDEO_INFO_FIELDS},
+            'part_count': None, 'parts': None}
 
 
 def build_download_command(url: str, output_template: str,
@@ -606,7 +615,7 @@ def download_video(url: str, output_dir: str = None,
 
     print("\n📊 获取视频信息...")
     if resource:
-        info = _bilibili_video_info(resource, cookies_path)
+        info = _bilibili_video_info(resource, cookies_path, include_parts=False)
         url = info['webpage_url']
         output_dir = output_dir.expanduser().resolve()
     else:

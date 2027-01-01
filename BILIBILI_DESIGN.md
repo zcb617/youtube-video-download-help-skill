@@ -39,7 +39,7 @@ ytd list "$SPACE" --limit 20 --json
 
 ## 3. 下载和字幕
 
-沿用现有清晰度上限、音视频合并、输出目录、代理和限速规则。只选择当前账号可访问的格式，不承诺指定画质。单视频命令禁止展开整套分 P 或合集。以实际解析的稿件编号和分 P 标识区分文件，确保同一稿件的不同分 P 不会互相覆盖或串用字幕。
+沿用现有清晰度上限、音视频合并、输出目录、代理和限速规则。只选择当前账号可访问的格式，不承诺指定画质。单视频下载禁止展开整套分 P 或合集；`info` 仅枚举分 P 元数据目录，不逐 P 解析媒体。以实际解析的稿件编号和分 P 标识区分文件，确保同一稿件的不同分 P 不会互相覆盖或串用字幕。
 
 | 下载选项 | B 站目标行为 |
 |---|---|
@@ -79,10 +79,14 @@ cookies = bilibili.txt
 
 | 命令 | 映射规则 |
 |---|---|
-| `info` | 返回当前分 P 的标题、时长、网址等；UP 主对应 `uploader` 等现有字段。分 P 网址保留 `p` 参数 |
+| `info` | 现有标题、时长、`webpage_url` 仍对应当前 P，网址保留 `p`。新增只读 `part_count`（正整数）和完整升序 `parts`（长度严格等于总数），YouTube/其他平台二者为 `null`；多 P 文本显示 `分 P：共 N 集` |
 | `download` | 保持 `video_path`、`subtitle_path`、`title`、`duration`、`file_size`、`video_id`；路径为绝对路径，无字幕返回 `null` |
 | `channel` | 用户编号、昵称、空间网址、头像、头图、简介、粉丝数依次对应 `channelId`、`channelName`、`channelUrl`、`avatarUrl`、`bannerUrl`、`description`、`subscriberCount` |
 | `list` | 保持 `url`、`count`、`entries` 和原条目结构；按平台顺序列出，遵守 `--limit`，`count` 为实际条数；条目网址可直接交给 `info` 或 `download` |
+
+`parts` 每项包含 `part`（1 起正整数）、`title`（优先各 P 自身标题，缺失或空白时回退稿件总标题，仍不可用则报错）、`duration`（非负秒数，未知/无效为 `null`）、`url`（`https://www.bilibili.com/video/<实际BV号>?p=<part>`）。普通单 P 也返回 `part_count: 1` 和一项 `parts`。一次官方 view 元数据查询取得 BV、全部 pages，并验证 BV/av 身份、总数、序号完整性与请求 P 范围；仅另查当前 P 的既有元数据，不为其他 P 拉详情，不获取音视频流、封面或字幕文件。合法目录的越界 P 返回退出码 2（`INVALID_ARGUMENT`），目录畸形/身份不符返回执行错误，不伪装成单 P 成功。下载/逐字稿路径及其原有边界校验不变。
+
+复用既有辅助请求的 Cookie 加载、错误分类与脱敏规则。B 站短链、UP 主资料及 `info` 分 P 目录查询仅支持 HTTP(S) 代理；视频下载和列表保持原有代理行为。
 
 `channel` 先验证底层能否稳定取得 UP 主资料，不能把视频封面当头像，也不能拼接 YouTube 网址。若连用户身份都无法确认，明确报错；是否补充 B 站公开资料接口，待实测后决定。列表请求失败不能伪装成空列表。
 

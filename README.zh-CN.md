@@ -240,7 +240,8 @@ ytd list 'https://space.bilibili.com/2142762/lists/3662502?type=season' --limit 
 ytd list 'https://space.bilibili.com/1958703906/lists/547718?type=series' --limit 5 --json
 ```
 
-- 视频默认取第 1 P；用带引号的 `…?p=2` 取第 2 P（需稿件确有该分 P）。无效或越界的分 P 报错，不回退；文件以实际 BV 号和分 P 区分。`b23.tv` 分享短链解析时不发送登录凭证，无法确认安全跳转目标时请贴完整网址。
+- `ytd info URL --json` 新增 `part_count` 和完整分集目录 `parts`：B 站单 P 也返回总数 `1` 和一项目录，多 P 按序号升序返回全部分集。每项包含 `part`、自身 `title`（缺失/空白时回退稿件总标题）、`duration`（非负秒数，未知为 `null`）、规范 BV 分集 `url`。YouTube 和其他平台两字段为 `null`，既有字段仍对应当前 P。查询只取元数据，不逐集查询或下载媒体、图片、字幕；字段详情见 [YTD_AI.md](YTD_AI.md#32-info只查单个视频)。
+- 视频默认取第 1 P；用带引号的 `…?p=2` 取第 2 P（需稿件确有该分 P）。无效或越界的分 P 报错，不回退；文件以实际 BV 号和分 P 区分。`b23.tv` 分享短链解析时不发送登录凭证，无法确认安全跳转目标时请贴完整网址。B 站短链、UP 主资料及 `info` 分 P 目录查询的辅助请求仅支持 HTTP(S) 代理，视频下载及列表的代理行为不变。
 - 平台字幕优先中文，其次英文，同语言优先人工。弹幕不算字幕。B 站 SRT 转为 VTT 后可直接交给 `ytd subtitle analyze` 或 `ytd subtitle extract`。字幕缺失、需要登录或转换失败时会保留视频；需要本地识别再用 `--auto-transcribe`，例如加 `--gpu --local-only`。只要全文时用 `ytd download "B站视频网址" --transcript-only -m base -o ./notes --json`：平台字幕有效则不下载音视频、不加载模型或探测显卡；字幕不可用才仅下纯音频、校验轨道和时长并本地转写。此模式不自动下载模型或安装软件，不接受 `--language` 和 `--source`；缺本地模型返回退出码 3。第 1 P 的逐字稿 `videoId` 和文件主体为 `<BV号>`，第 N P（N>1）为 `<BV号>_p<N>`；规范网址保留 `?p=N`。未提供的可选信息返回 `null`，成功、失败和取消均清理临时音频/字幕，异常退出残留在下次任务时回收。
 - 投稿页、合集和系列只列出视频，不批量下载；访问失败不当作空列表。清晰度以当前账号能访问的格式为准。B 站短链解析和 UP 主公开资料查询仅支持 HTTP(S) 代理，视频和列表仍使用 yt-dlp 的代理设置。
 

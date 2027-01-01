@@ -70,6 +70,7 @@ class BilibiliDownloadTests(unittest.TestCase):
         self.calls.clear()
         stdout, stderr = io.StringIO(), io.StringIO()
         with patch.object(downloader, 'run_tool', side_effect=self.fake_run), \
+             patch.object(downloader.bilibili, 'fetch_parts', side_effect=AssertionError('下载路径不得查询全目录')), \
              patch.object(downloader, 'check_po_token_server') as po_server, \
              patch.dict(os.environ, {'PO_TOKEN_ENABLED': 'true', 'BILIBILI_COOKIES_PATH': '',
                                      'YT_DLP_PROXY': '', 'AUTO_TRANSCRIBE': 'false'}, clear=True), \

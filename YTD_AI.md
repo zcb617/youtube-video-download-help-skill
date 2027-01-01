@@ -112,6 +112,9 @@ ytd info 'https://b23.tv/BV1xx411c7mD' --json
 - B 站普通稿件支持 `/video/BV…`、`/video/av…`。每次处理一个分 P；不指定 `p` 时取第 1 P，指定 `?p=N` 时按该 P 返回标题和时长，无效或越界的 `p` 返回参数错误。`webpage_url` 保留实际的 `?p=N`。`b23.tv` 短链仅在无登录凭证的情况下跳转至受支持的 B 站 HTTPS 网址，再按最终资源类型选择命令；解析失败时请粘贴完整网址。
 - `--no-po-token`：跳过可选的 YouTube 验证服务，仅 `info`、`download` 支持。默认在服务启用且可用时使用。
 - `data` 字段：`id`、`title`、`duration`（秒）、`upload_date`、`timestamp`、`view_count`、`like_count`、`comment_count`、`channel`、`channel_id`、`channel_url`、`uploader`、`uploader_id`、`thumbnail`、`thumbnails`、`language`、`webpage_url`、`live_status`。平台未提供的值可为 `null`，不能当作 0。此命令不返回逐字稿。
+- 增量只读字段：B 站 `data.part_count` 为正整数（单 P 为 `1`），`data.parts` 为完整分集数组，严格按 `part=1..part_count` 升序排列且长度等于 `part_count`。每项含 `part`（正整数）、`title`（优先平台该分集自身标题；缺失或空白时回退稿件总标题，仍不可用则报错）、`duration`（秒，非负整数或浮点；未知/无效为 `null`）、`url`（`https://www.bilibili.com/video/<实际BV号>?p=<part>`）。YouTube 和其他平台固定返回 `part_count: null`、`parts: null`，其余现有字段不变。非 JSON 输出在多 P 时显示 `分 P：共 N 集`。
+- `parts` 始终是全目录，即使请求指定 `?p=N`；既有 `title`、`duration`、`webpage_url` 仍对应当前 P。一次 B 站官方稿件元数据查询获取全部目录并校验范围，然后仅查询当前 P 的 yt-dlp 元数据，不逐 P 拉详情，不下载任何音视频、封面或字幕。缺失目录、总数不一致、重复/缺号或稿件身份不符报执行错误，合法目录中的越界 P 仍返回 `INVALID_ARGUMENT`（退出码 2）。
+- B 站短链、UP 主资料及 `info` 分 P 目录查询的辅助请求仅支持 HTTP(S) 代理；沿用已有 Cookie、代理配置与脱敏规则，视频下载及列表的代理行为不变。
 
 ### 3.2.1 `channel`：查询 YouTube 频道或 B 站 UP 主资料
 

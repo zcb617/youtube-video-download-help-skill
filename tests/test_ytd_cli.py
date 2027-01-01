@@ -170,7 +170,78 @@ print(json.dumps({'id': 'Ckt1cj0xjRM', 'title': '样片', 'channel_id': 'UC' + '
         args = json.loads((self.cwd / 'download-args.json').read_text())
         self.assertEqual(args[args.index('--cookies') + 1], str(self.cwd / 'cli file.txt'))
 
+    def fake_bilibili_view(self, count=3):
+        payload = {'code': 0, 'data': {'aid': 42, 'bvid': BILI_BV, 'videos': count,
+                   'title': '稿件标题', 'pages': [
+                       {'page': p, 'part': f'分集标题 {p}', 'duration': p * 12}
+                       for p in range(count, 0, -1)]}}
+        (self.cwd / 'bilibili-view.json').write_text(json.dumps(payload))
+        # 真正经过 CLI、Cookie 加载和目录校验；仅在标准库 HTTP 边界替换网络。
+        (self.cwd / 'sitecustomize.py').write_text('''import io, json, urllib.request
+from pathlib import Path
+from email.message import Message
+from urllib.error import HTTPError
+class Opener:
+    def __init__(self, handlers): self.handlers = handlers
+    def open(self, request, timeout):
+        if request.full_url == 'https://b23.tv/test123':
+            assert not any(isinstance(h, urllib.request.HTTPCookieProcessor) for h in self.handlers)
+            headers = Message()
+            headers['Location'] = 'https://www.bilibili.com/video/av42?p=2'
+            raise HTTPError(request.full_url, 302, 'redirect', headers, io.BytesIO())
+        assert request.full_url.startswith('https://api.bilibili.com/x/web-interface/view?')
+        cookies = [h.cookiejar.filename for h in self.handlers if isinstance(h, urllib.request.HTTPCookieProcessor)]
+        Path('view-cookie.json').write_text(json.dumps(cookies[0] if cookies else None))
+        with Path('view-requests.txt').open('a') as log: log.write(request.full_url + '\\n')
+        return io.BytesIO(Path('bilibili-view.json').read_bytes())
+urllib.request.build_opener = lambda *handlers: Opener(handlers)
+''')
+
+    def test_bilibili_info_catalog_single_multi_av_short_and_out_of_range(self):
+        self.fake_bilibili_view()
+        self.executable('yt-dlp', '''import json, sys
+from pathlib import Path
+args = sys.argv[1:]
+assert '--simulate' in args and '--no-playlist' in args
+assert '--flat-playlist' not in args
+assert '--write-subs' not in args and '--write-thumbnail' not in args
+url = args[-1]
+assert url.startswith('https://www.bilibili.com/video/BV1aa111a1aa?p=')
+p = int(url.rsplit('=', 1)[-1])
+with Path('metadata-requests.txt').open('a') as log: log.write(url + '\\n')
+print(json.dumps({'id': f'BV1aa111a1aa_p{p}', 'title': f'当前第 {p} P', 'duration': p * 12}))
+''')
+        for url, part in [(BILI_VIDEO, 1), (BILI_VIDEO + '?p=2', 2),
+                          ('https://www.bilibili.com/video/av42', 1),
+                          ('https://www.bilibili.com/video/av42?p=2', 2),
+                          ('https://b23.tv/test123', 2)]:
+            with self.subTest(url=url):
+                data = self.invoke('info', url, '--json')
+                self.assertEqual(data['part_count'], 3)
+                self.assertEqual(data['parts'], [
+                    {'part': p, 'title': f'分集标题 {p}', 'duration': p * 12, 'url': BILI_VIDEO + f'?p={p}'}
+                    for p in (1, 2, 3)])
+                self.assertEqual(data['webpage_url'], BILI_VIDEO + f'?p={part}')
+        self.assertIn('分 P：共 3 集', self.invoke('info', BILI_VIDEO))
+        requests = self.cwd / 'metadata-requests.txt'
+        before = requests.read_bytes()
+        self.assertIn('超出范围', self.invoke('info', BILI_VIDEO + '?p=9999', '--json', status=2))
+        self.assertEqual(requests.read_bytes(), before)
+        self.assertEqual(len((self.cwd / 'view-requests.txt').read_text().splitlines()), 7)
+        self.assertEqual(len(requests.read_text().splitlines()), 6)
+        payload = json.loads((self.cwd / 'bilibili-view.json').read_text())
+        payload['data']['videos'] = 4
+        (self.cwd / 'bilibili-view.json').write_text(json.dumps(payload))
+        self.assertIn('总数不一致', self.invoke('info', BILI_VIDEO, '--json', status=1))
+        self.assertEqual(requests.read_bytes(), before)
+        self.fake_bilibili_view(count=1)
+        data = self.invoke('info', BILI_VIDEO, '--json')
+        self.assertEqual(data['part_count'], 1)
+        self.assertEqual(len(data['parts']), 1)
+        self.assertNotIn('分 P：', self.invoke('info', BILI_VIDEO))
+
     def test_bilibili_cookie_priority_scope_and_no_po_token(self):
+        self.fake_bilibili_view(count=1)
         self.env.update(PO_TOKEN_ENABLED='true', BILIBILI_COOKIES_PATH='env B.txt', YOUTUBE_COOKIES_PATH='env YT.txt',
                         HOME=str(self.cwd), PYTHONUSERBASE=site.getuserbase())
         config = self.cwd / 'config/ytd/config.ini'
@@ -180,7 +251,7 @@ print(json.dumps({'id': 'Ckt1cj0xjRM', 'title': '样片', 'channel_id': 'UC' + '
         home_bili = self.cwd / 'home B.txt'
         env_yt = self.cwd / 'env YT.txt'
         for file in (env_bili, config_bili, home_bili, env_yt):
-            file.write_text('测试占位文件，不含真实凭证')
+            file.write_text('# Netscape HTTP Cookie File\n# 测试占位文件，不含真实凭证\n')
         self.executable('yt-dlp', '''import json, sys
 from pathlib import Path
 args = sys.argv[1:]
@@ -194,7 +265,10 @@ else:
 
         def cookie():
             logged = json.loads((self.cwd / 'observed.json').read_text())
-            return logged[logged.index('--cookies') + 1] if '--cookies' in logged else None
+            path = logged[logged.index('--cookies') + 1] if '--cookies' in logged else None
+            if 'www.bilibili.com/video/' in logged[-1]:
+                self.assertEqual(json.loads((self.cwd / 'view-cookie.json').read_text()), path)
+            return path
 
         self.invoke('info', BILI_VIDEO, '--json')
         self.assertEqual(cookie(), str(env_bili))
@@ -327,7 +401,10 @@ print(json.dumps({'channel_id': 'UC' + 'a' * 22, 'channel': '示例频道', 'des
 
     def test_info_list_download_and_failure(self):
         self.fake_downloader()
-        self.assertEqual(self.invoke('--json', 'info', VIDEO)['title'], '样片')
+        info = self.invoke('--json', 'info', VIDEO)
+        self.assertEqual(info['title'], '样片')
+        self.assertIsNone(info['part_count'])
+        self.assertIsNone(info['parts'])
         self.assertIn('样片', self.invoke('info', VIDEO))
         entries = self.invoke('list', CHANNEL, '--json', '--limit', '1')['entries']
         self.assertEqual(entries[0]['url'], 'https://www.youtube.com/watch?v=Ckt1cj0xjRM')

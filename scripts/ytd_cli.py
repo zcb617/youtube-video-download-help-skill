@@ -131,7 +131,8 @@ def build_parser():
 
     p = command(commands, 'info', '查询单个视频的信息，不下载视频', remote,
                 [f'info {video}', f'info {bili_video} --json'],
-                '显示标题、频道或 UP 主、时长和网址；B 站 b23.tv 分享短链可直接使用。')
+                '显示标题、频道或 UP 主、时长和网址；B 站还返回分 P 总数和完整分集目录。\n'
+                'B 站 b23.tv 分享短链可直接使用，不下载视频、图片或字幕。')
     video_options(p)
     p = command(commands, 'channel', '查询 YouTube 频道或 B 站 UP 主资料', remote,
                 ['channel "https://www.youtube.com/@YouTube" --json', f'channel {bili_space} --json'],
@@ -611,6 +612,8 @@ def display(data):
             print(f"{label}：{data[key] if data[key] is not None else '未提供'}")
     elif not display_content(data):
         print(data['title'] or data['id'])
+        if type(data.get('part_count')) is int and data['part_count'] > 1:
+            print(f"分 P：共 {data['part_count']} 集")
         for key, label in [('channel', '频道'), ('duration', '时长（秒）'), ('webpage_url', '网址')]:
             if data.get(key) is not None:
                 print(f'{label}：{data[key]}')
