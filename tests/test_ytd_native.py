@@ -142,6 +142,27 @@ class WhisperModel:
                         '-DYTD_LOCAL_ASSETS=ON', f'-DYTD_DEPENDENCIES_MANIFEST={path}', *build_options], check=True)
         subprocess.run([cmake, '--build', str(build), '--parallel', '4'], check=True)
         cls.ytd = build / 'runtime/ytd'
+        # Interpose only in the privilege-selection tests: never depend on the
+        # build user's uid or the host's pkexec installation, and never elevate.
+        shim = cls.root / 'privilege-fixture.cpp'
+        shim.write_text('''#include <cstdlib>
+#include <dlfcn.h>
+#include <string>
+#include <unistd.h>
+extern "C" uid_t geteuid() noexcept { return 1000; }
+extern "C" int access(const char *path, int mode) noexcept {
+    static auto original = reinterpret_cast<int (*)(const char *, int)>(dlsym(RTLD_NEXT, "access"));
+    if (std::string(path) == "/usr/bin/pkexec") {
+        auto fixture = std::string(std::getenv("YTD_TEST_RELEASE_DIR")) + "/pkexec-available";
+        return original(fixture.c_str(), mode);
+    }
+    return original(path, mode);
+}
+''', encoding='utf-8')
+        compiler = next(line.split('=', 1)[1] for line in (build / 'CMakeCache.txt').read_text().splitlines()
+                        if line.startswith('CMAKE_CXX_COMPILER:'))
+        cls.privilege_shim = cls.root / 'privilege-fixture.so'
+        subprocess.run([compiler, '-shared', '-fPIC', str(shim), '-o', str(cls.privilege_shim), '-ldl'], check=True)
         cls.dotenv_asset = dotenv
         cls.ejs_asset = ejs
         cls.whisper_asset = whisper
@@ -165,9 +186,9 @@ class WhisperModel:
                         PYTHONPATH=str(self.home / 'ignored'), TMPDIR=str(self.home),
                         http_proxy='http://127.0.0.1:9', https_proxy='http://127.0.0.1:9')
 
-    def invoke(self, *args, status=0, machine=True):
+    def invoke(self, *args, status=0, machine=True, stdin=subprocess.DEVNULL):
         result = subprocess.run([self.ytd, *args, *(['--json'] if machine else [])], env=self.env, cwd=self.cwd,
-                                capture_output=True, encoding='utf-8', stdin=subprocess.DEVNULL, timeout=80)
+                                capture_output=True, encoding='utf-8', stdin=stdin, timeout=80)
         self.assertEqual(result.returncode, status, result.stdout + result.stderr)
         if not machine:
             return result
@@ -780,6 +801,94 @@ print('APT 输出')
         args = (self.release / 'args').read_text()
         self.assertIn('install -y /', args)
         self.assertTrue(args.endswith(deb.name))
+
+    def deb_privilege_fixture(self):
+        self.update_fixture('deb')
+        self.env['LD_PRELOAD'] = str(self.privilege_shim)
+        deb = self.release / f'ytd_{self.version}-2_amd64.deb'
+        control = self.home / 'deb/DEBIAN/control'
+        control.parent.mkdir(parents=True)
+        control.write_text(f'Package: ytd\nVersion: {self.version}-2\nArchitecture: amd64\n'
+                           'Maintainer: Test <test@example.org>\nDescription: fixture\n')
+        subprocess.run(['dpkg-deb', '--build', control.parent.parent, deb], check=True)
+        self.publish(deb, self.version)
+        executable(self.release / 'mock-apt', '''import json, os, sys
+from pathlib import Path
+root = Path(__file__).parent
+(root / 'apt-call.json').write_text(json.dumps({'args': sys.argv[1:], 'terminal': os.isatty(0)}))
+assert Path(sys.argv[-1]).is_file()
+print('APT 输出')
+status = root / 'apt-status'
+sys.exit(int(status.read_text()) if status.exists() else 0)
+''')
+        self.pkexec_available = self.release / 'pkexec-available'
+        self.pkexec_available.touch()
+        self.pkexec_available.chmod(0o755)
+        return deb
+
+    def assert_deb_installer(self, prefix, deb, terminal=False):
+        call = json.loads((self.release / 'apt-call.json').read_text())
+        self.assertEqual(call['args'][:-1], [*prefix, '/usr/bin/apt-get', 'install', '-y'])
+        self.assertEqual(Path(call['args'][-1]).name, deb.name)
+        self.assertTrue(Path(call['args'][-1]).is_absolute())
+        self.assertEqual(call['terminal'], terminal)
+
+    def test_deb_update_without_terminal_uses_graphical_authorization(self):
+        deb = self.deb_privilege_fixture()
+        for variable, value in [('DISPLAY', ':0'), ('WAYLAND_DISPLAY', 'wayland-0')]:
+            with self.subTest(variable=variable):
+                self.env.pop('DISPLAY', None)
+                self.env.pop('WAYLAND_DISPLAY', None)
+                self.env[variable] = value
+                result, logs = self.invoke('update', '--yes')
+                self.assertTrue(result['updated'])
+                self.assertIn('APT 输出', logs)
+                self.assert_deb_installer(['/usr/bin/pkexec'], deb)
+
+    def test_deb_update_without_graphical_authorization_uses_nonblocking_sudo(self):
+        deb = self.deb_privilege_fixture()
+        for desktop, available in [(None, True), ('', True), (':0', False)]:
+            self.pkexec_available.chmod(0o755 if available else 0o644)
+            for variable in ('DISPLAY', 'WAYLAND_DISPLAY'):
+                self.env.pop(variable, None)
+                if desktop is not None:
+                    self.env[variable] = desktop
+            for machine in (True, False):
+                with self.subTest(desktop=desktop, available=available, machine=machine):
+                    self.invoke('update', '--yes', machine=machine)
+                    self.assert_deb_installer(['/usr/bin/sudo', '-n'], deb)
+
+    def test_deb_update_with_terminal_preserves_sudo_behavior(self):
+        import pty
+        deb = self.deb_privilege_fixture()
+        self.env['DISPLAY'] = ':0'
+        master, slave = pty.openpty()
+        self.addCleanup(os.close, master)
+        self.addCleanup(os.close, slave)
+        for machine in (True, False):
+            with self.subTest(machine=machine):
+                self.invoke('update', '--yes', machine=machine, stdin=slave)
+                prefix = ['/usr/bin/sudo', *(['-n'] if machine else [])]
+                self.assert_deb_installer(prefix, deb, terminal=True)
+
+    def test_deb_update_pkexec_cancellation_and_authorization_errors_are_json(self):
+        deb = self.deb_privilege_fixture()
+        self.env['WAYLAND_DISPLAY'] = 'wayland-0'
+        generic = 'APT 升级失败，请检查安装日志和管理员权限'
+        for status, expected in [(126, '已取消安装'), (127, '未获得安装授权'), (1, generic)]:
+            with self.subTest(status=status):
+                (self.release / 'apt-status').write_text(str(status))
+                message, logs = self.invoke('update', '--yes', status=1)
+                self.assertEqual(message, expected)
+                self.assertIn('APT 输出', logs)
+                self.assert_deb_installer(['/usr/bin/pkexec'], deb)
+        # The special meanings of 126/127 apply only to pkexec, not sudo/APT.
+        self.env.pop('WAYLAND_DISPLAY')
+        for status in (126, 127):
+            with self.subTest(sudo_status=status):
+                (self.release / 'apt-status').write_text(str(status))
+                self.assertEqual(self.invoke('update', '--yes', status=1)[0], generic)
+                self.assert_deb_installer(['/usr/bin/sudo', '-n'], deb)
 
     def test_launch_forwards_unknown_commands_exactly_without_probes(self):
         self.config.parent.mkdir(parents=True)

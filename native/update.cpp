@@ -135,15 +135,23 @@ void install_deb(const fs::path &package, const Release &release, bool machine) 
     verify("Version", release.version + "-" + std::to_string(release.revision));
     Args args{"install", "-y", package.string()};
     fs::path installer = "/usr/bin/apt-get";
+    bool use_pkexec = false;
     if (geteuid() != 0) {
+        bool terminal = isatty(STDIN_FILENO) != 0;
+        use_pkexec = !terminal && (!env("DISPLAY").empty() || !env("WAYLAND_DISPLAY").empty()) &&
+                     access("/usr/bin/pkexec", X_OK) == 0;
         args.insert(args.begin(), installer.string());
-        if (machine) args.insert(args.begin(), "-n");
-        installer = "/usr/bin/sudo";
+        if (!use_pkexec && (machine || !terminal)) args.insert(args.begin(), "-n");
+        installer = use_pkexec ? "/usr/bin/pkexec" : "/usr/bin/sudo";
     }
 #ifdef YTD_LOCAL_ASSETS
+    args.insert(args.begin(), installer.string());
     installer = fs::path(env("YTD_TEST_RELEASE_DIR")) / "mock-apt";
 #endif
-    if (run_installer(installer, args)) throw Error("APT 升级失败，请检查安装日志和管理员权限");
+    int status = run_installer(installer, args);
+    if (use_pkexec && status == 126) throw Error("已取消安装");
+    if (use_pkexec && status == 127) throw Error("未获得安装授权");
+    if (status) throw Error("APT 升级失败，请检查安装日志和管理员权限");
 }
 
 void verify_portable(const fs::path &root, const Release &release) {

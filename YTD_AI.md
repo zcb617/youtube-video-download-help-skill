@@ -324,7 +324,7 @@ ytd update --check --json
 ```
 
 - `--check` 立即联网查询并刷新缓存，只检查、不安装，不受每天一次的限制。`--check` 与 `--yes` 互斥。
-- `ytd update` 由人交互确认。`ytd update --json` 默认只检查。**只有用户明确要求执行升级时**，自动化调用才用 `ytd update --yes --json`。DEB 通过 APT 升级，非交互运行须已有相应权限；解压版在原目录替换程序文件，失败时尝试回退。源码版仅提示用 Git 更新。
+- `ytd update` 由人交互确认。`ytd update --json` 默认只检查。**只有用户明确要求执行升级时**，自动化调用才用 `ytd update --yes --json`。DEB 通过 APT 升级，无终端的图形桌面会话在系统支持 `pkexec` 时弹出授权框，其他非交互环境须已有相应权限；解压版在原目录替换程序文件，失败时尝试回退。源码版仅提示用 Git 更新。
 - 打包版返回 `current`、`current_revision`、`latest`、`latest_revision`、`distribution`、`filename`、`size`（字节）、`available`、`updated`。判断安装成功看 `updated`，再通过 `version` 核验。源码版返回 `distribution`、`updated`、`message`。
 - 0.1.3 起，Linux 打包版在环境标记检查通过后、业务执行前独立检查版本。按本地自然日最多自动联网一次，业务不等待网络。结果缓存于 `~/.cache/ytd/update.ini`。有新版时每次普通业务调用都提醒，`--json` 不附加提醒，**不等于禁止联网**。自动检查失败保留上次成功结果，当天不自动重试。不会自动下载安装包。
 

@@ -2,6 +2,10 @@
 
 记录面向用户和第三方调用者的改动。版本号和打包方式见 [版本规则](VERSIONING.md)。更早的脚本修复记录见 [FIXES_AND_IMPROVEMENTS.md](FIXES_AND_IMPROVEMENTS.md)。
 
+## 0.3.6
+
+- 优化更新体验
+
 ## 0.3.5
 
 - 优化内容返回结构
