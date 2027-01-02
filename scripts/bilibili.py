@@ -24,6 +24,12 @@ MAX_REDIRECTS = 5
 HTTP_TIMEOUT = 8
 
 
+class BilibiliError(RuntimeError):
+    def __init__(self, code, message):
+        super().__init__(message)
+        self.code = code
+
+
 @dataclass(frozen=True)
 class Resource:
     kind: str
@@ -152,9 +158,10 @@ def error_reason(text='', code=None):
                                             'need to login', 'cookie has expired', 'cookies are no longer valid', '未登录', '登录失效'))):
         return '需要登录或登录已失效，请检查 B 站 Cookies'
     if (code in (-403, 403, 451)
-            or any(word in msg for word in ('private', 'supporter-only', 'premium', '403', 'permission', 'forbidden', '无权'))):
+            or any(word in msg for word in ('private', 'supporter-only', 'premium', '403', 'permission', 'forbidden',
+                                            '无权', '权限不足', '充电专属'))):
         return '当前账号权限不足或内容受访问限制'
-    if (code in (-404, 404) or any(word in msg for word in ('404', 'deleted', 'not found', '不存在'))):
+    if (code in (-404, 404) or any(word in msg for word in ('404', 'deleted', 'not found', '不存在', '已删除'))):
         return '资源不存在、已删除或当前地区不可用'
     if (isinstance(code, int) and 500 <= code <= 599
             or any(word in msg for word in ('timed out', 'timeout', 'network', 'connection', 'certificate',
@@ -163,6 +170,12 @@ def error_reason(text='', code=None):
     if 'cookie' in msg:
         return '无法使用 B 站 Cookies 文件，请检查是否为有效的 Netscape 格式'
     return None
+
+
+def error_detail(text='', code=None):
+    """沿用同一原因判定，只为已确认的资源/权限错误提供细分码。"""
+    return {'资源不存在、已删除或当前地区不可用': 'video_unavailable',
+            '当前账号权限不足或内容受访问限制': 'private_or_members_only'}.get(error_reason(text, code))
 
 
 def _network_error(exc):
@@ -195,13 +208,14 @@ def _api_data(url, referer, operation, cookies_path, proxy):
         with opener.open(request, timeout=HTTP_TIMEOUT) as response:
             payload = json.loads(response.read(4 * 1024 * 1024))
     except (URLError, OSError) as exc:
-        raise RuntimeError(f'{operation}失败：{_network_error(exc)}') from None
+        raise BilibiliError(error_detail(str(exc), getattr(exc, 'code', None)),
+                            f'{operation}失败：{_network_error(exc)}') from None
     except ValueError:
         raise RuntimeError(f'{operation}失败：B 站未返回有效的公开资料，请稍后重试') from None
     if not isinstance(payload, dict) or type(payload.get('code')) is not int or payload['code'] != 0:
         code = payload.get('code') if isinstance(payload, dict) else None
         reason = error_reason(code=code) or '平台未返回公开资料'
-        raise RuntimeError(f'{operation}失败：{reason}')
+        raise BilibiliError(error_detail(code=code), f'{operation}失败：{reason}')
     return payload.get('data')
 
 
@@ -212,6 +226,11 @@ def fetch_parts(resource, cookies_path='', proxy=''):
                      resource.archive_url, '查询 B 站分 P 目录', cookies_path, proxy)
     if not isinstance(data, dict):
         raise RuntimeError('B 站未返回有效的分 P 目录')
+    redirect = data.get('redirect_url')
+    if isinstance(redirect, str) and redirect and not urlsplit(redirect).path.startswith('/video/'):
+        raise BilibiliError('unsupported_video', '该 B 站内容为番剧、电影或课堂，不是普通投稿视频')
+    if data.get('is_upower_exclusive') is True and not data.get('is_upower_play'):
+        raise BilibiliError('private_or_members_only', '该 B 站视频为充电专属视频，当前账号无权观看完整内容')
     archive, aid = data.get('bvid'), data.get('aid')
     if (not isinstance(archive, str) or not re.fullmatch(BV, archive)
             or type(aid) is not int or aid <= 0

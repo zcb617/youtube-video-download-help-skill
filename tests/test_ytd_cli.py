@@ -1,5 +1,7 @@
 """从项目外启动真实入口；外站和大模型用本地替身，不触网。"""
 import argparse
+import contextlib
+import io
 import json
 import os
 from pathlib import Path
@@ -24,6 +26,61 @@ CHANNEL = 'https://www.youtube.com/@example/videos'
 BILI_BV = 'BV1aa111a1aa'
 BILI_VIDEO = f'https://www.bilibili.com/video/{BILI_BV}'
 BILI_SPACE = 'https://space.bilibili.com/123'
+
+
+class ErrorDetailTests(unittest.TestCase):
+    def test_bilibili_errors_preserve_json_envelope_and_exit_status(self):
+        import bilibili
+        for detail in ('video_unavailable', 'private_or_members_only', 'unsupported_video', None):
+            with self.subTest(detail=detail):
+                output = io.StringIO()
+                with patch.object(ytd_cli, 'execute', side_effect=bilibili.BilibiliError(detail, '脱敏错误')), \
+                     contextlib.redirect_stdout(output):
+                    status = ytd_cli.main(['info', BILI_VIDEO, '--json'])
+                error = {'code': 'EXECUTION_FAILED', 'message': '脱敏错误'}
+                if detail:
+                    error['detail'] = detail
+                self.assertEqual(status, 1)
+                self.assertEqual(json.loads(output.getvalue()), {'ok': False, 'error': error})
+
+    def test_plain_runtime_error_does_not_gain_detail(self):
+        output = io.StringIO()
+        with patch.object(ytd_cli, 'execute', side_effect=RuntimeError('原有错误')), \
+             contextlib.redirect_stdout(output):
+            status = ytd_cli.main(['info', BILI_VIDEO, '--json'])
+        self.assertEqual(status, 1)
+        self.assertEqual(json.loads(output.getvalue()), {
+            'ok': False, 'error': {'code': 'EXECUTION_FAILED', 'message': '原有错误'}})
+
+    def test_http_error_integer_code_is_not_emitted_as_detail(self):
+        from urllib.error import HTTPError
+        error = HTTPError(BILI_VIDEO, 404, 'Not Found', None, None)
+        output = io.StringIO()
+        with patch.object(ytd_cli, 'execute', side_effect=error), contextlib.redirect_stdout(output):
+            status = ytd_cli.main(['info', BILI_VIDEO, '--json'])
+        self.assertEqual(status, 1)
+        self.assertEqual(json.loads(output.getvalue()), {
+            'ok': False, 'error': {'code': 'EXECUTION_FAILED', 'message': str(error)}})
+
+    def test_bilibili_api_failure_reaches_cli_detail_without_querying_ytdlp(self):
+        import bilibili
+        import download_video
+        for code, detail in ((-404, 'video_unavailable'), (-403, 'private_or_members_only')):
+            with self.subTest(code=code):
+                output = io.StringIO()
+                opener = unittest.mock.Mock()
+                opener.open.return_value = io.BytesIO(json.dumps({'code': code, 'message': 'SECRET'}).encode())
+                with patch.object(bilibili, '_cookie_opener', return_value=opener), \
+                     patch.object(ytd_cli, 'platform_cookies', return_value=''), \
+                     patch.object(download_video, 'configured_proxy', return_value=''), \
+                     patch.object(download_video, 'run_tool') as run_tool, contextlib.redirect_stdout(output):
+                    status = ytd_cli.main(['info', BILI_VIDEO, '--json'])
+                error = json.loads(output.getvalue())['error']
+                self.assertEqual(status, 1)
+                self.assertEqual((error['code'], error['detail']), ('EXECUTION_FAILED', detail))
+                self.assertNotIn('SECRET', error['message'])
+                opener.open.assert_called_once()
+                run_tool.assert_not_called()
 
 
 class CommandTests(unittest.TestCase):

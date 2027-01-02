@@ -66,6 +66,8 @@
 | 3 | `MISSING_DEPENDENCY` | 未配置时用 `setup --json` 预览；缺少特定能力时用 `doctor --json` 诊断。仅在获得授权后安装 |
 | 130 | `CANCELLED` | 逐字稿任务已取消，不将残留文件当成结果 |
 
+B 站可识别的资源错误在 `error.detail` 中细分：`video_unavailable` 表示资源不存在、已删除或当前地区不可用；`private_or_members_only` 表示当前账号无权访问（含无完整观看权限的充电专属）；`unsupported_video` 表示识别出番剧、电影或课堂等非普通投稿。此类失败保持退出码 `1` 和 `error.code="EXECUTION_FAILED"`；不能识别原因时不保证有 `detail`。逐字稿元数据中的登录失效或访问频繁仍为 `metadata_restricted`，不要把单条视频权限不足当成账号登录或风控异常。`list` 仍由 yt-dlp 枚举，列表中的网址不保证是当前账号可访问的普通投稿；具体错误以随后 `info` / `download` 的结果为准。
+
 如果进程根本没有启动，或输出不是合法 JSON，单独报告启动或输出异常，不伪造 `data`。
 
 ## 3. 完整命令与参数

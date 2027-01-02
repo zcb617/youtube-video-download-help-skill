@@ -101,9 +101,12 @@ def parse_caption(body, ext):
 
 def metadata_error(diagnostics):
     # 媒体签名里的任意单词不能改变错误分类，更不能流入提示信息。
-    reason = bilibili.error_reason(re.sub(r'https?://\S+', '', diagnostics, flags=re.I))
-    return TranscriptError('metadata_restricted' if reason and any(word in reason for word in ('登录', '权限', '拦截'))
-                           else 'metadata_failed', '查询 B 站视频失败：' + (reason or '平台未返回完整的单视频信息。'))
+    diagnostics = re.sub(r'https?://\S+', '', diagnostics, flags=re.I)
+    reason = bilibili.error_reason(diagnostics)
+    code = bilibili.error_detail(diagnostics)
+    if code is None:
+        code = 'metadata_restricted' if reason and any(word in reason for word in ('登录', '拦截')) else 'metadata_failed'
+    return TranscriptError(code, '查询 B 站视频失败：' + (reason or '平台未返回完整的单视频信息。'))
 
 
 def fetch_transcript(resource, build_info_command, *, cookies_path='', local_only=True,
@@ -139,7 +142,8 @@ def fetch_transcript(resource, build_info_command, *, cookies_path='', local_onl
             info, options, diagnostics, observed = transcript.metadata(
                 caption_info_command, resource.url, directory, error_factory=lambda stage, text: metadata_error(text))
         except TranscriptError as exc:
-            if exc.code not in ('metadata_failed', 'metadata_restricted', 'metadata_timeout'):
+            if exc.code not in ('metadata_failed', 'metadata_restricted', 'metadata_timeout',
+                                'private_or_members_only', 'video_unavailable'):
                 raise
             info, options, diagnostics, observed = transcript.metadata(
                 build_info_command, resource.url, directory, error_factory=lambda stage, text: metadata_error(text))

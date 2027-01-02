@@ -82,6 +82,34 @@ class BilibiliDownloadTests(unittest.TestCase):
                 self.messages = stdout.getvalue() + stderr.getvalue()
                 self.assertNotIn('SECRET', self.messages)
 
+    def test_bilibili_json_error_details_and_sanitized_messages(self):
+        for diagnostics, detail, message in [
+            ('HTTP Error 404', 'video_unavailable', '资源不存在、已删除或当前地区不可用'),
+            ('request failed: (-404)', 'video_unavailable', '资源不存在、已删除或当前地区不可用'),
+            ('video deleted', 'video_unavailable', '资源不存在、已删除或当前地区不可用'),
+            ('video not found', 'video_unavailable', '资源不存在、已删除或当前地区不可用'),
+            ('资源不存在', 'video_unavailable', '资源不存在、已删除或当前地区不可用'),
+            ('request failed: (-403)', 'private_or_members_only', '当前账号权限不足或内容受访问限制'),
+            ('HTTP Error 403', 'private_or_members_only', '当前账号权限不足或内容受访问限制'),
+            ('HTTP Error 451', 'private_or_members_only', '当前账号权限不足或内容受访问限制'),
+            ('supporter-only video', 'private_or_members_only', '当前账号权限不足或内容受访问限制'),
+            ('private video', 'private_or_members_only', '当前账号权限不足或内容受访问限制'),
+            ('premium video', 'private_or_members_only', '当前账号权限不足或内容受访问限制'),
+            ('forbidden', 'private_or_members_only', '当前账号权限不足或内容受访问限制'),
+            ('无权观看', 'private_or_members_only', '当前账号权限不足或内容受访问限制'),
+            ('HTTP Error 401', None, '需要登录'),
+            ('HTTP Error 412', None, '平台拦截'),
+            ('unknown error', None, '平台或下载工具未返回所请求的数据'),
+        ]:
+            with self.subTest(diagnostics=diagnostics):
+                result = subprocess.CompletedProcess([], 1, '', diagnostics + ' https://cdn.invalid/?sign=SECRET')
+                with patch.object(downloader, 'run_tool', return_value=result), \
+                     self.assertRaises(downloader.bilibili.BilibiliError) as error:
+                    downloader._bilibili_json(['yt-dlp'], '获取 B 站视频信息')
+                self.assertEqual(error.exception.code, detail)
+                self.assertIn(message, str(error.exception))
+                self.assertNotIn('SECRET', str(error.exception))
+
     def test_bv_and_av_parts_have_isolated_names_and_durations(self):
         self.subtitle_files = {'en.srt': self.srt.replace('样片', '第一P')}
         first = self.run_download(self.url, self.output)

@@ -644,7 +644,8 @@ def main(argv=None):
             display(data)
         return 0
     except Exception as exc:
-        detail = exc.code if isinstance(exc, TranscriptError) else None
+        detail = getattr(exc, 'code', None)
+        detail = detail if isinstance(detail, str) and detail else None
         if detail == 'cancelled':
             status, code = 130, 'CANCELLED'
         elif isinstance(exc, (DependencyError, ImportError)) or detail in ('dependency_unavailable', 'model_unavailable'):

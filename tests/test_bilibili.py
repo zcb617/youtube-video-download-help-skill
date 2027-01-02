@@ -189,6 +189,76 @@ def view_data(count=3):
                       for p in range(count, 0, -1)]}
 
 
+@pytest.mark.parametrize(('code', 'detail', 'message'), [
+    (-404, 'video_unavailable', '资源不存在、已删除或当前地区不可用'),
+    (404, 'video_unavailable', '资源不存在、已删除或当前地区不可用'),
+    (-403, 'private_or_members_only', '当前账号权限不足或内容受访问限制'),
+    (403, 'private_or_members_only', '当前账号权限不足或内容受访问限制'),
+    (451, 'private_or_members_only', '当前账号权限不足或内容受访问限制'),
+    (-352, None, '访问频繁'),
+    (-101, None, '登录'),
+    (-999, None, '平台未返回公开资料'),
+])
+def test_parts_api_error_details_are_structured_and_sanitized(monkeypatch, code, detail, message):
+    requests = []
+
+    class Opener:
+        def open(self, request, timeout):
+            requests.append(request.full_url)
+            return io.BytesIO(json.dumps({'code': code, 'message': 'SECRET'}).encode())
+
+    monkeypatch.setattr(bilibili, '_cookie_opener', lambda *args: Opener())
+    with pytest.raises(bilibili.BilibiliError, match=message) as exc:
+        bilibili.fetch_parts(bilibili.parse_url(VIDEO))
+    assert exc.value.code == detail and 'SECRET' not in str(exc.value)
+    assert len(requests) == 1
+
+
+@pytest.mark.parametrize('status', [403, 404, 451])
+def test_parts_http_error_details(monkeypatch, status):
+    class Opener:
+        def open(self, request, timeout):
+            raise HTTPError(request.full_url, status, 'SECRET', Message(), io.BytesIO())
+
+    monkeypatch.setattr(bilibili, '_cookie_opener', lambda *args: Opener())
+    with pytest.raises(bilibili.BilibiliError) as exc:
+        bilibili.fetch_parts(bilibili.parse_url(VIDEO))
+    assert exc.value.code == ('video_unavailable' if status == 404 else 'private_or_members_only')
+    assert 'SECRET' not in str(exc.value)
+
+
+@pytest.mark.parametrize(('update', 'detail', 'message'), [
+    ({'redirect_url': 'https://www.bilibili.com/bangumi/play/ep123'}, 'unsupported_video', '不是普通投稿视频'),
+    ({'redirect_url': 'https://www.bilibili.com/cheese/play/ss123'}, 'unsupported_video', '不是普通投稿视频'),
+    ({'redirect_url': '/bangumi/play/ep123'}, 'unsupported_video', '不是普通投稿视频'),
+    ({'is_upower_exclusive': True, 'is_upower_play': False}, 'private_or_members_only', '当前账号无权观看完整内容'),
+    ({'is_upower_exclusive': True}, 'private_or_members_only', '当前账号无权观看完整内容'),
+])
+def test_parts_reject_redirected_or_unplayable_exclusive_video(monkeypatch, update, detail, message):
+    calls = []
+
+    def api(*args):
+        calls.append(args)
+        return {**view_data(), **update}
+
+    monkeypatch.setattr(bilibili, '_api_data', api)
+    with pytest.raises(bilibili.BilibiliError, match=message) as exc:
+        bilibili.fetch_parts(bilibili.parse_url(VIDEO))
+    assert exc.value.code == detail and len(calls) == 1
+
+
+@pytest.mark.parametrize('update', [
+    {'is_upower_exclusive': True, 'is_upower_play': True},
+    {'is_upower_exclusive': False, 'is_upower_play': False},
+    {'redirect_url': ''}, {'redirect_url': None},
+    {'redirect_url': VIDEO}, {'redirect_url': '/video/' + BV},
+])
+def test_parts_keep_accessible_exclusive_and_normal_video(monkeypatch, update):
+    monkeypatch.setattr(bilibili, '_api_data', lambda *args: {**view_data(1), **update})
+    resource, parts = bilibili.fetch_parts(bilibili.parse_url(VIDEO))
+    assert resource.key == BV and len(parts) == 1
+
+
 def test_parts_api_scopes_cookie_and_reuses_proxy(monkeypatch, tmp_path):
     cookie = tmp_path / 'cookie.txt'
     cookie.write_text('# Netscape HTTP Cookie File\n'

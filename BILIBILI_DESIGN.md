@@ -77,12 +77,14 @@ cookies = bilibili.txt
 
 沿用 `YTD_AI.md` 定义的 JSON 外层结构、字段名、类型及退出码。平台未提供的可选值返回 `null`，不编造数据。
 
+可识别的 B 站资源错误通过 `BilibiliError.code` 输出为 `error.detail`，外层仍为 `EXECUTION_FAILED`、退出码仍为 `1`：`video_unavailable` 对应 `-404`/`404`、不存在或已删除；`private_or_members_only` 对应 `-403`/`403`/`451` 或权限不足；`unsupported_video` 对应已确认的非普通投稿。`info` 利用已有 view 响应（不增加请求），非空 `redirect_url` 路径不是 `/video/` 时拒绝番剧、电影或课堂等内容；`is_upower_exclusive is True` 且无 `is_upower_play` 权限时拒绝充电专属，有完整观看权限则继续。接口只返回 `-404` 时仅报告不可用，不猜测是否为课堂。逐字稿元数据沿用前两项细分；仅登录失效或访问频繁拦截使用 `metadata_restricted`，其余保持 `metadata_failed`。其他未识别错误不新增细分码，提示仍脱敏；`list` 继续完全交由 yt-dlp，不自行爬取或过滤投稿。
+
 | 命令 | 映射规则 |
 |---|---|
 | `info` | 现有标题、时长、`webpage_url` 仍对应当前 P，网址保留 `p`。新增只读 `part_count`（正整数）和完整升序 `parts`（长度严格等于总数），YouTube/其他平台二者为 `null`；多 P 文本显示 `分 P：共 N 集` |
 | `download` | 保持 `video_path`、`subtitle_path`、`title`、`duration`、`file_size`、`video_id`；路径为绝对路径，无字幕返回 `null` |
 | `channel` | 用户编号、昵称、空间网址、头像、头图、简介、粉丝数依次对应 `channelId`、`channelName`、`channelUrl`、`avatarUrl`、`bannerUrl`、`description`、`subscriberCount` |
-| `list` | 保持 `url`、`count`、`entries` 和原条目结构；按平台顺序列出，遵守 `--limit`，`count` 为实际条数；条目网址可直接交给 `info` 或 `download` |
+| `list` | 保持 `url`、`count`、`entries` 和原条目结构；按平台顺序列出，遵守 `--limit`，`count` 为实际条数；条目网址可交给 `info` 或 `download`，但不保证是普通投稿或当前账号可访问 |
 
 `parts` 每项包含 `part`（1 起正整数）、`title`（优先各 P 自身标题，缺失或空白时回退稿件总标题，仍不可用则报错）、`duration`（非负秒数，未知/无效为 `null`）、`url`（`https://www.bilibili.com/video/<实际BV号>?p=<part>`）。普通单 P 也返回 `part_count: 1` 和一项 `parts`。一次官方 view 元数据查询取得 BV、全部 pages，并验证 BV/av 身份、总数、序号完整性与请求 P 范围；仅另查当前 P 的既有元数据，不为其他 P 拉详情，不获取音视频流、封面或字幕文件。合法目录的越界 P 返回退出码 2（`INVALID_ARGUMENT`），目录畸形/身份不符返回执行错误，不伪装成单 P 成功。下载/逐字稿路径及其原有边界校验不变。
 

@@ -213,7 +213,7 @@ def _bilibili_json(command, operation):
     result = run_tool(command, capture_output=True, text=True, encoding='utf-8', errors='replace')
     if result.returncode:
         reason = bilibili.error_reason(result.stderr) or '平台或下载工具未返回所请求的数据'
-        raise RuntimeError(f'{operation}失败：{reason}')
+        raise bilibili.BilibiliError(bilibili.error_detail(result.stderr), f'{operation}失败：{reason}')
     try:
         return json.loads(result.stdout)
     except json.JSONDecodeError:

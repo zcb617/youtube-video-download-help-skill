@@ -201,8 +201,22 @@ def test_multipart_probe_reuses_download_validation(pipeline, monkeypatch, probe
 @pytest.mark.parametrize(('diagnostics', 'expected'), [
     ('ERROR: HTTP Error 401 login required https://media.invalid/?sign=PRIVATE', 'metadata_restricted'),
     ('ERROR: HTTP Error 412 risk control https://media.invalid/?sign=PRIVATE', 'metadata_restricted'),
-    ('ERROR: HTTP Error 403 forbidden https://media.invalid/?sign=PRIVATE', 'metadata_restricted'),
-    ('ERROR: HTTP Error 404 https://media.invalid/?sign=PRIVATE', 'metadata_failed'),
+    ('ERROR: HTTP Error 403 forbidden https://media.invalid/?sign=PRIVATE', 'private_or_members_only'),
+    ('ERROR: request failed: (-403) https://media.invalid/?sign=PRIVATE', 'private_or_members_only'),
+    ('ERROR: HTTP Error 451 https://media.invalid/?sign=PRIVATE', 'private_or_members_only'),
+    ('ERROR: supporter-only video https://media.invalid/?sign=PRIVATE', 'private_or_members_only'),
+    ('ERROR: 充电专属，当前账号权限不足 https://media.invalid/?sign=PRIVATE', 'private_or_members_only'),
+    ('ERROR: 无权观看 https://media.invalid/?sign=PRIVATE', 'private_or_members_only'),
+    ('ERROR: HTTP Error 404 https://media.invalid/?sign=PRIVATE', 'video_unavailable'),
+    ('ERROR: request failed: (-404) https://media.invalid/?sign=PRIVATE', 'video_unavailable'),
+    ('ERROR: video deleted https://media.invalid/?sign=PRIVATE', 'video_unavailable'),
+    ('ERROR: video not found https://media.invalid/?sign=PRIVATE', 'video_unavailable'),
+    ('ERROR: 资源不存在 https://media.invalid/?sign=PRIVATE', 'video_unavailable'),
+    ('ERROR: 视频已删除 https://media.invalid/?sign=PRIVATE', 'video_unavailable'),
+    ('ERROR: 登录失效 https://media.invalid/?sign=PRIVATE', 'metadata_restricted'),
+    ('ERROR: 访问频繁 https://media.invalid/?sign=PRIVATE', 'metadata_restricted'),
+    ('ERROR: unknown failure https://media.invalid/?sign=PRIVATE&reason=not-found-404', 'metadata_failed'),
+    ('ERROR: connection timed out https://media.invalid/?sign=PRIVATE', 'metadata_failed'),
 ])
 def test_platform_restrictions_are_classified_without_leaking_diagnostics(diagnostics, expected):
     error = bili.metadata_error(diagnostics)
@@ -313,7 +327,30 @@ def test_partial_audio_is_not_sent_to_model(pipeline, monkeypatch, tmp_path, dia
     assert exc.value.code == 'audio_incomplete' and not recognitions and list(tmp_path.iterdir()) == []
 
 
-def test_subtitle_extraction_failure_requeries_metadata_without_subtitles(pipeline, monkeypatch):
+@pytest.mark.parametrize(('diagnostics', 'detail'), [
+    ('ERROR: HTTP Error 403 https://media.invalid/?sign=PRIVATE', 'private_or_members_only'),
+    ('ERROR: HTTP Error 404 https://media.invalid/?sign=PRIVATE', 'video_unavailable'),
+])
+@pytest.mark.parametrize('part', [1, 2])
+def test_metadata_failure_keeps_resource_detail_and_never_downloads(pipeline, monkeypatch, tmp_path, diagnostics, detail, part):
+    _, calls, recognitions, fetch = pipeline
+    metadata_calls = []
+
+    def unavailable(command, directory, stage, timeout, **kwargs):
+        assert stage == 'metadata'
+        metadata_calls.append(command)
+        return 1, '', diagnostics
+
+    monkeypatch.setattr(transcript, 'run', unavailable)
+    with pytest.raises(transcript.TranscriptError) as exc:
+        fetch(URL.replace('?p=1', f'?p={part}'))
+    assert exc.value.code == detail and 'PRIVATE' not in str(exc.value)
+    assert len(metadata_calls) == (2 if part == 1 else 1)
+    assert not calls and not recognitions and list(tmp_path.iterdir()) == []
+
+
+@pytest.mark.parametrize('status', [403, 404])
+def test_subtitle_extraction_failure_requeries_metadata_without_subtitles(pipeline, monkeypatch, status):
     info, _, _, fetch = pipeline
     info['subtitles'] = {}
     run = transcript.run
@@ -321,7 +358,7 @@ def test_subtitle_extraction_failure_requeries_metadata_without_subtitles(pipeli
     def failing_captions(command, directory, stage, timeout, **kwargs):
         if stage == 'metadata':
             if '--write-subs' in command:
-                return 1, '', 'ERROR: HTTP Error 403, sign=PRIVATE'
+                return 1, '', f'ERROR: HTTP Error {status} https://media.invalid/?sign=PRIVATE'
             return 0, json.dumps(info), ''
         return run(command, directory, stage, timeout, **kwargs)
     monkeypatch.setattr(transcript, 'run', failing_captions)
